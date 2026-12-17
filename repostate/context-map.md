@@ -1,6 +1,6 @@
 # Agent context map
 
-Last updated 2026-12-10. The macOS update deadline and upstream intake are on main. The latest release is 0.6.0.
+Last updated 2026-12-16. The macOS update deadline and upstream intake are on main. The latest release is 0.6.0.
 Read first; load linked context lazily. Keep this file short: the handoff and where things are. Durable
 evidence goes in `docs/`; Git history holds what happened. This repository is public: nothing about the
 owner's machines, tailnet, accounts or private repositories goes here (AGENTS.md). Operational detail
@@ -26,7 +26,12 @@ owner's machines, tailnet, accounts or private repositories goes here (AGENTS.md
 
 ## Handoff
 
-**2026-12-10.** The unreleased work for the next version includes the
+**2026-12-16.** The README links to [rterm](https://github.com/lexlapax/rterm), an independent
+Android project. This documentation change on `wt/rterm-sibling` changes no protocol or runtime.
+The documentation checks cover Zig formatting and workflow verification. No Android integration
+has been tested. Keep the existing release on hold pending the owner’s request.
+
+The unreleased work for the next version includes the
 [libghostty-vt 1.1.0 intake and Rex revision 37 review](../docs/upstream-check.md) and a
 [10-second deadline for stalled macOS DNS lookups](../docs/security-review-2026-11-27-round7.md#macos-deadline-check-2026-12-10).
 The Debug suite passed. The ReleaseSafe suite against live Rex passed 529 tests with 9 skips.

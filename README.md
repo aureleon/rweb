@@ -109,6 +109,14 @@ tools/release.sh [COMMIT]             # reproducible signed release archives
 | [All documents](docs/README.md) | Security reviews, Zig audit, design plans, phase records |
 | [Third-party notices](THIRD-PARTY-NOTICES.md) | Embedded libraries and licences |
 
+## Related project
+
+[rterm](https://github.com/lexlapax/rterm) is a sibling project exploring a terminal-first Android
+client for Rex. It plans to support direct Rex connections and an optional rweb adapter.
+rweb works independently in a browser and has its own releases.
+See [rterm’s compatibility matrix](https://github.com/lexlapax/rterm/blob/main/docs/COMPATIBILITY.md)
+for tested combinations and open questions.
+
 ## About this project
 
 I built rweb for my own workflow across machines joined by Tailscale, reusing the Rex ecosystem
