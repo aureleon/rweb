@@ -1215,7 +1215,10 @@ button.prow:active:not(:disabled) { background: var(--control-active); }
 /* ---- the phone view: the key row (V4), one row above the keyboard with the arrow joystick ---- */
 #joy, #kbd-key { display: none; }
 #keys-right { display: contents; }
-:root[data-view="phone"] #keys { background: var(--term-bg); border-top: 0; padding: 4px 8px 6px; }
+:root[data-view="phone"] #keys {
+  --key-pressed: color-mix(in srgb, var(--fab), var(--fg) 28%);
+  background: var(--term-bg); border-top: 0; padding: 4px 8px 6px;
+}
 :root[data-view="phone"] #keys button {
   height: 38px; border: 0; border-radius: 10px; background: var(--fab); box-shadow: 0 1px 0 var(--shadow-sm);
 }
@@ -1230,7 +1233,7 @@ button.prow:active:not(:disabled) { background: var(--control-active); }
 :root[data-view="phone"] #keys-main :is([data-po="2"], [data-pos="toggle"]),
 :root[data-view="phone"] #keys.expanded #keys-main [data-enter],
 :root[data-view="phone"] #keys:not(.expanded) #keys-pad,
-:root[data-view="phone"] #keys:not(.expanded) #keys-mods [data-tab] { display: none; }
+:root[data-view="phone"] #keys:not(.expanded) #keys-mods [data-latch="shift"] { display: none; }
 :root[data-view="phone"] #keys:not(.expanded) #keys-main { gap: 8px; align-items: center; }
 :root[data-view="phone"] #keys:not(.expanded) #keys-mods {
   display: flex; flex: none; background: var(--fab); border-radius: 19px;
@@ -1240,29 +1243,35 @@ button.prow:active:not(:disabled) { background: var(--control-active); }
 }
 :root[data-view="phone"] #keys:not(.expanded) #keys-mods [data-po="1"] { border-radius: 19px 0 0 19px; }
 :root[data-view="phone"] #keys:not(.expanded) #keys-mods [data-latch="ctrl"] { order: 10; }
-:root[data-view="phone"] #keys:not(.expanded) #keys-mods [data-latch="alt"] { order: 11; }
+:root[data-view="phone"] #keys:not(.expanded) #keys-mods [data-latch="alt"] { order: 11; border-radius: 0 19px 19px 0; }
 /* Leave room for the three 44px controls on the right, the capsule gap, and outer padding. */
 :root[data-view="phone"] #keys:not(.expanded) #keys-mods button {
   width: min(44px, calc((100cqw - 156px) / 5));
 }
-:root[data-view="phone"] #keys:not(.expanded) #keys-mods [data-enter] { color: var(--fg); border-radius: 0 19px 19px 0; }
-:root[data-view="phone"] #keys:not(.expanded) #keys-mods [data-enter]::after {
-  position: relative; top: 1px;
-}
+:root[data-view="phone"] #keys:not(.expanded) #keys-mods [data-enter] { color: var(--fg); }
+#keys-mods :is([data-tab], [data-enter]) > svg { display: none; }
+:root[data-view="phone"] #keys-mods :is([data-tab], [data-enter]) { display: grid; place-items: center; }
+:root[data-view="phone"] #keys-mods :is([data-tab], [data-enter]) > span { display: none; }
+:root[data-view="phone"] #keys-mods :is([data-tab], [data-enter]) > svg { display: block; }
 #key-combos button[data-sym],
 :root[data-view="phone"] #keys:not(.expanded) #keys-main button[data-sym] { font-size: 0; }
 #key-combos button[data-sym]::after,
 :root[data-view="phone"] #keys:not(.expanded) #keys-main button[data-sym]::after {
   content: attr(data-sym); content: attr(data-sym) / ""; font: 19px -apple-system, system-ui, sans-serif;
 }
+:root[data-view="phone"] #keys:not(.expanded) #keys-right,
+:root[data-view="phone"] #keys.expanded #keys-pad::before { background: var(--fab); border-radius: 999px; }
 :root[data-view="phone"] #keys:not(.expanded) #keys-right {
   display: flex; order: 30; position: sticky; right: 0; margin-left: auto; flex: none;
-  background: var(--fab); border-radius: 19px; box-shadow: -8px 0 8px var(--term-bg);
+  box-shadow: -8px 0 8px var(--term-bg);
 }
 :root[data-view="phone"] #keys:not(.expanded) #keys-right button { order: 0; background: transparent; }
-:root[data-view="phone"] #keys:not(.expanded) #kbd-key { display: grid; place-items: center; color: var(--fg); }
+:root[data-view="phone"] #keys :is(#keys-tray-close, #kbd-key) { display: grid; place-items: center; color: var(--fg); }
 :root[data-view="phone"] #keys #keys-mods [data-latch][aria-pressed="true"] {
-  color: var(--fg); background: var(--selected); box-shadow: inset 0 0 0 1px var(--selected-border);
+  color: var(--fg); background: var(--key-pressed);
+}
+:root[data-view="phone"] #keys:not(.expanded) #keys-main button:is(:active, .active, .key-down, [aria-pressed="true"]):not(:disabled) {
+  border-radius: 12px; background: var(--key-pressed) content-box; padding: 2px;
 }
 :root[data-view="phone"] #keys.expanded #keys-right { display: none; }
 :root[data-view="phone"] #keys.expanded #keys-more { display: none !important; }
@@ -1271,31 +1280,30 @@ button.prow:active:not(:disabled) { background: var(--control-active); }
   grid-template-columns: minmax(0, 1fr) auto;
 }
 :root[data-view="phone"] #keys.expanded #keys-pad {
-  grid-template-columns: repeat(3, var(--arrow-width)); grid-template-rows: repeat(2, 38px);
+  grid-template-columns: repeat(4, var(--arrow-width)); grid-template-rows: repeat(2, 38px); isolation: isolate;
+}
+:root[data-view="phone"] #keys.expanded #keys-pad::before {
+  content: ""; grid-column: 4; grid-row: 1 / -1; z-index: -1; pointer-events: none;
 }
 :root[data-view="phone"] #keys.expanded #keys-pad button { width: 100%; }
-#keys-tray-edge { display: flex; align-items: center; gap: 12px; margin-block-end: 1px; }
-#keys-tray-edge::before, #keys-tray-edge::after {
-  content: ""; flex: 1; height: 1px; background: var(--hairline);
+:root[data-view="phone"] #keys.expanded :is(#keys-tray-close, #kbd-key) {
+  grid-column: 4; background: transparent; box-shadow: none;
 }
-#keys #keys-tray-edge button {
-  width: auto; min-width: 116px; height: 36px; padding-inline: 8px;
-  border-radius: 8px; background: transparent; box-shadow: none;
-  color: var(--label-fg); font: 550 12px var(--ui-font);
+:root[data-view="phone"] #keys.expanded :is(#keys-tray-close, #kbd-key):active {
+  padding: 3px; border-radius: 999px; background: var(--control-active) content-box;
 }
-#keys #keys-tray-edge button:active { color: var(--fg); background: var(--control-active); }
-:root[data-view="phone"] #keys.expanded #keys-mods { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+:root[data-view="phone"] #keys.expanded #keys-tray-close { grid-row: 1; }
+:root[data-view="phone"] #keys.expanded #kbd-key { grid-row: 2; }
+:root[data-view="phone"] #keys.expanded #keys-mods { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 :root[data-view="phone"] #keys.expanded #keys-mods button { font-size: clamp(10px, 3cqw, 12px); }
 :root[data-view="phone"] #keys.expanded #keys-mods [data-po="1"] { grid-area: 1 / 1; }
 :root[data-view="phone"] #keys.expanded #keys-mods [data-tab] { grid-area: 1 / 2; }
 :root[data-view="phone"] #keys.expanded #keys-mods [data-latch="shift"] { grid-area: 1 / 3; }
 :root[data-view="phone"] #keys.expanded #keys-mods [data-home] { grid-area: 1 / 4; }
-:root[data-view="phone"] #keys.expanded #keys-mods [data-page="page_up"] { grid-area: 1 / 5; }
 :root[data-view="phone"] #keys.expanded #keys-mods [data-latch="ctrl"] { grid-area: 2 / 1; }
 :root[data-view="phone"] #keys.expanded #keys-mods [data-latch="alt"] { grid-area: 2 / 2; }
 :root[data-view="phone"] #keys.expanded #keys-mods [data-latch="super"] { grid-area: 2 / 3; }
 :root[data-view="phone"] #keys.expanded #keys-mods [data-end] { grid-area: 2 / 4; }
-:root[data-view="phone"] #keys.expanded #keys-mods [data-page="page_down"] { grid-area: 2 / 5; }
 :root[data-view="phone"] #keys.expanded #keys-mods button[data-sym] { font-size: 0; }
 :root[data-view="phone"] #keys.expanded #keys-mods button[data-sym]::after {
   content: attr(data-sym) / ""; font: 17px -apple-system, system-ui, sans-serif;

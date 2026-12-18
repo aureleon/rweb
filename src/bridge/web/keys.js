@@ -94,13 +94,13 @@
   const ROW_MAIN = [
     // `po` is the key's place in the phone's row. `sym` is its compact key glyph.
     // Phone CSS also positions Control and Option in the collapsed row.
-    {label: 'Enter', key: 'enter', tone: 'primary', po: 13, sym: '↵', title: 'Enter'},
+    {label: 'Enter', key: 'enter', tone: 'primary', po: 9, icon: 'M16 5v7H4m3-3-3 3 3 3', title: 'Enter'},
     {label: '^C', key: 'key_c', mods: {ctrl: true}, title: 'Ctrl+C', tone: 'danger', po: 2},
     {label: 'Esc', key: 'escape', tone: 'warn', po: 1},
-    {label: 'Tab', key: 'tab', po: 11, sym: '⇥', title: 'Tab'},
+    {label: 'Tab', key: 'tab', po: 8, icon: 'M3.5 10h10m-3-3 3 3-3 3M16.5 6v8', title: 'Tab'},
     {label: 'Ctrl', latch: 'ctrl', sym: '⌃', title: 'Control'},
     {label: 'Alt', latch: 'alt', sym: '⌥', title: 'Option (Alt)'},
-    {label: 'Shift', latch: 'shift', po: 12, sym: '⇧', title: 'Shift'},
+    {label: 'Shift', latch: 'shift', sym: '⇧', title: 'Shift'},
     {label: '↑', key: 'arrow_up', repeat: true, title: 'Up'},
     {label: '↓', key: 'arrow_down', repeat: true, title: 'Down'},
     {label: '←', key: 'arrow_left', repeat: true, title: 'Left'},

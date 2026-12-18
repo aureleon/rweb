@@ -3827,25 +3827,25 @@ function setMoreKeys(open) {
   const more = $('keys-more');
   if (open === !more.hidden) return;
   const keys = $('keys'), mods = $('keys-mods'), compose = $('key-compose');
-  const toggle = $('keys-pad').querySelector('[data-pos="toggle"]');
+  const pad = $('keys-pad'), kbd = $('kbd-key');
+  const toggle = pad.querySelector('[data-pos="toggle"]');
   const home = keys.querySelector('[data-home]'), end = keys.querySelector('[data-end]');
-  const pageUp = keys.querySelector('[data-page="page_up"]');
-  const pageDown = keys.querySelector('[data-page="page_down"]');
   const paste = keys.querySelector('[data-paste]'), meta = keys.querySelector('[data-latch="super"]');
   const phone = isPhone();
 
   more.hidden = !open;
   keys.classList.toggle('expanded', open);
-  $('keys-tray-edge').hidden = !(open && phone);
+  $('keys-tray-close').hidden = !(open && phone);
   toggle.setAttribute('aria-expanded', String(open));
   toggle.textContent = open ? '⌄' : '⌃';
 
   if (!open) {
-    more.prepend(home, end, pageUp, pageDown);
+    more.prepend(home, end);
     more.append(paste);
-    $('joy').after(compose);
+    $('joy').after(compose, kbd);
   } else if (phone) {
-    mods.append(home, end, pageUp, pageDown, meta);
+    mods.append(home, end, meta);
+    pad.append(kbd);
   } else {
     mods.append(home, end, paste);
     more.prepend(compose);
@@ -3863,6 +3863,11 @@ function setMoreKeys(open) {
 
 (function buildKeys() {
   const main = $('keys-main'), more = $('keys-more');
+  const svgEl = (tag, attrs) => {
+    const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, value);
+    return node;
+  };
   const make = (k, parent) => {
     const b = el('button', '', k.label);
     if (k.label.length >= 5) b.dataset.w = 'wide';
@@ -3870,19 +3875,26 @@ function setMoreKeys(open) {
     if (k.latch) { b.dataset.latch = k.latch; b.setAttribute('aria-pressed', 'false'); }
     if (k.tone) b.dataset.tone = k.tone;
     if (['enter', 'tab', 'home', 'end'].includes(k.key)) b.dataset[k.key] = '';
-    if (k.key === 'page_up' || k.key === 'page_down') b.dataset.page = k.key;
     if (k.po) { b.style.setProperty('--po', k.po); b.dataset.po = k.po; }
     if (k.sym) b.dataset.sym = k.sym;
+    if (k.icon) {
+      const icon = svgEl('svg', {
+        viewBox: '0 0 20 20', width: 20, height: 20, 'aria-hidden': 'true', fill: 'none',
+        stroke: 'currentColor', 'stroke-width': 1.6, 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
+      });
+      icon.append(svgEl('path', {d: k.icon}));
+      b.replaceChildren(el('span', '', k.label), icon);
+    }
     b._k = k; parent.append(b); return b;
   };
   const combos = $('key-combos');
   const compose = $('key-compose');
+  const closeTray = $('keys-tray-close');
   compose.onclick = event => {
     if (!ready() || !canType()) return;
     if (isPhone()) {
       setMoreKeys(true);
-      if (event.detail === 0) $('keys-tray-close').focus({preventScroll: true});
-      else term.focus();
+      if (event.detail === 0) closeTray.focus({preventScroll: true});
       return;
     }
     setKeyCombos(combos.hidden);
@@ -3902,7 +3914,7 @@ function setMoreKeys(open) {
     if (compose.getClientRects().length) compose.focus({preventScroll: true});
     else term.focus();
   });
-  $('keys-tray-close').onclick = event => {
+  closeTray.onclick = event => {
     setMoreKeys(false);
     if (event.detail === 0) compose.focus({preventScroll: true});
   };
@@ -3927,7 +3939,7 @@ function setMoreKeys(open) {
   const pad = el('div', 'pad'); pad.id = 'keys-pad';
   const pos = {'↑': 'up', '↓': 'down', '←': 'left', '→': 'right'};
   for (const b of [...main.querySelectorAll('button')]) if (pos[b.textContent]) { b.dataset.pos = pos[b.textContent]; pad.append(b); }
-  toggle.dataset.pos = 'toggle'; pad.append(toggle);
+  toggle.dataset.pos = 'toggle'; pad.append(toggle, closeTray);
   // The modifier keys get their own box so the expanded bar can put them beside the arrow pad.
   const mods = el('div', ''); mods.id = 'keys-mods'; mods.append(...main.querySelectorAll(':scope > button'));
   const latches = el('div', ''); latches.id = 'keys-latches';
@@ -3954,14 +3966,11 @@ function setMoreKeys(open) {
   joy.append(el('span', 'knob'));
   const kbd = el('button', ''); kbd.id = 'kbd-key'; kbd.type = 'button';
   // A keyboard with a down chevron, as Rex for iOS draws it (built node by node: the page sets no HTML).
-  const NS = 'http://www.w3.org/2000/svg', svgEl = (tag, attrs) => { const n = document.createElementNS(NS, tag); for (const a in attrs) n.setAttribute(a, attrs[a]); return n; };
   const icon = svgEl('svg', {viewBox: '0 0 26 22', width: 26, height: 22, 'aria-hidden': 'true', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.6, 'stroke-linecap': 'round'});
   icon.append(svgEl('rect', {x: 1.5, y: 1.5, width: 23, height: 13, rx: 2.5}),
     svgEl('path', {d: 'M5.5 5.5h1M9.5 5.5h1M13.5 5.5h1M17.5 5.5h1M5.5 8.5h1M9.5 8.5h1M13.5 8.5h1M17.5 8.5h1M8 11.5h10M10 18l3 2.5 3-2.5'}));
   kbd.append(icon);
   kbd.setAttribute('aria-label', 'Hide or show the keyboard');
-  // Pressing it must not move the focus itself: the tap decides from where the focus was.
-  kbd.onpointerdown = e => e.preventDefault();
   kbd.onclick = () => {
     const t = $('term');
     if (t && t.contains(document.activeElement)) document.activeElement.blur();
@@ -4039,6 +4048,9 @@ function fireKeyPress(p) {
 }
 function cancelKeyPointer(p, sendRelease) {
   clearTimeout(p.timer); clearInterval(p.iv); p.timer = 0; p.iv = 0;
+  p.moved = true;
+  const stillHeld = [...activeKeyPointers.values()].some(other => other.btn === p.btn && !other.moved);
+  p.btn.classList.toggle('key-down', stillHeld);
   if (p.k.latch && p.holding) {
     p.holding = false;
     state.heldMods[p.k.latch] = Math.max(0, (state.heldMods[p.k.latch] || 1) - 1);
@@ -4073,14 +4085,12 @@ $('keys').addEventListener('pointerdown', e => {
     }, 420);
   }
   activeKeyPointers.set(e.pointerId, p);
+  b.classList.add('key-down');
 });
 $('keys').addEventListener('pointermove', e => {
   const p = activeKeyPointers.get(e.pointerId);
   if (!p || p.moved) return;
-  if (!K.isKeyTap(p.startX, p.startY, e.clientX, e.clientY)) {
-    p.moved = true;
-    cancelKeyPointer(p, true);
-  }
+  if (!K.isKeyTap(p.startX, p.startY, e.clientX, e.clientY)) cancelKeyPointer(p, true);
 });
 function endKeyPointer(e, canceled) {
   const p = activeKeyPointers.get(e.pointerId);

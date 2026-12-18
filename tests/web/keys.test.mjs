@@ -76,10 +76,10 @@ test('the key rows are what the owner asked for, and every entry is usable', () 
     K.ROW_MAIN.slice(0, 4).map(k => [k.label, k.tone || null]),
     [['Enter', 'primary'], ['^C', 'danger'], ['Esc', 'warn'], ['Tab', null]],
   );
-  // Relative order of keys with phone positions. CSS places Ctrl and Option between Esc and Shift.
+  // CSS places Control and Option after Enter in the phone row.
   assert.deepEqual(
     K.ROW_MAIN.filter(k => k.po).sort((a, b) => a.po - b.po).map(k => k.label),
-    ['Esc', '^C', 'Tab', 'Shift', 'Enter'],
+    ['Esc', '^C', 'Tab', 'Enter'],
   );
   for (const k of [...K.ROW_MAIN, ...K.ROW_MORE]) {
     assert.ok(k.label && (k.latch || k.key), `entry ${k.label} does something`);

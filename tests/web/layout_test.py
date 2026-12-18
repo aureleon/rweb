@@ -363,6 +363,7 @@ class LayoutTest(WorkspaceFixture):
         control = main.get_by_role('button', name='Control', exact=True)
         option = main.get_by_role('button', name='Option (Alt)', exact=True)
         joy = self.loc('#joy')
+        keyboard = self.loc('#kbd-key')
         hide = self.page.get_by_role('button', name='Hide extra keys', exact=True)
         tray, combos = self.loc('#keys-more'), self.loc('#key-combos')
         expect(trigger.locator('svg')).to_be_visible()
@@ -387,23 +388,41 @@ class LayoutTest(WorkspaceFixture):
 
         for width in (320, 375, 376, 390, 444):
             self.page.set_viewport_size({'width': width, 'height': 568})
-            buttons = [esc, control, option, shift, enter, joy, trigger, self.loc('#kbd-key')]
+            buttons = [esc, tab, enter, control, option, joy, trigger, keyboard]
             expect(main.get_by_role('button')).to_have_count(len(buttons))
             check_buttons(buttons)
             x = [button.bounding_box()['x'] for button in buttons]
             self.assertEqual(x, sorted(x))
         self.page.set_viewport_size({'width': 320, 'height': 568})
-        field.focus()
         self.main_sent.clear()
-        expect(tab).to_have_count(0)
-        expect(enter).to_have_css('font-size', '0px')
-        expect(enter).to_have_css('color', shift.evaluate('key => getComputedStyle(key).color'))
-        self.assertIn('↵', enter.evaluate("key => getComputedStyle(key, '::after').content"))
+        expect(shift).to_have_count(0)
+        for button in (tab, enter):
+            icon = button.locator('svg')
+            expect(icon).to_be_visible()
+            expect(icon).to_have_attribute('aria-hidden', 'true')
+            expect(button.locator('span')).to_be_hidden()
+            bounds, glyph = button.bounding_box(), icon.bounding_box()
+            for position, dimension in (('x', 'width'), ('y', 'height')):
+                self.assertAlmostEqual(bounds[position] + bounds[dimension] / 2,
+                                       glyph[position] + glyph[dimension] / 2, delta=0.5)
+        expect(field).not_to_be_focused()
+        tab.dispatch_event('pointerdown', {'pointerId': 1, 'pointerType': 'touch'})
+        expect(tab).to_have_class('key-down')
+        held_fill = tab.evaluate('key => getComputedStyle(key).backgroundColor')
+        tab.dispatch_event('pointercancel', {'pointerId': 1})
+        expect(tab).not_to_have_class('key-down')
+        expect(tab).not_to_have_css('background-color', held_fill)
+        tab.tap()
+        assert_pair('tab')
+        expect(field).not_to_be_focused()
+        field.focus()
+        expect(enter).to_have_css('color', tab.evaluate('key => getComputedStyle(key).color'))
         enter.tap()
         assert_pair('enter')
         for button in (control, option):
             button.tap()
             expect(button).to_have_attribute('aria-pressed', 'true')
+        expect(control).to_have_css('background-color', held_fill)
         expect(field).to_be_focused()
         self.page.keyboard.insert_text('j')
         assert_pair('key_j', 'ctrl+alt', 'j', 106)
@@ -416,35 +435,46 @@ class LayoutTest(WorkspaceFixture):
         expect(tray).to_be_hidden()
         expect(combos).to_be_hidden()
         expect(trigger).to_be_hidden()
-        for label in ('Paste', 'More keys', 'Ctrl+C', 'Enter'):
+        for label in ('Paste', 'More keys', 'Ctrl+C', 'Enter', 'PgUp', 'PgDn'):
             expect(main.get_by_role('button', name=label, exact=True)).to_have_count(0)
 
         home = main.get_by_role('button', name='Home', exact=True)
         end = main.get_by_role('button', name='End', exact=True)
-        pg_up = main.get_by_role('button', name='PgUp', exact=True)
-        pg_down = main.get_by_role('button', name='PgDn', exact=True)
         meta = main.get_by_role('button', name='Meta (Command)', exact=True)
+        upper = main.get_by_role('button', name='Up', exact=True)
+        left = main.get_by_role('button', name='Left', exact=True)
+        down = main.get_by_role('button', name='Down', exact=True)
+        right = main.get_by_role('button', name='Right', exact=True)
         for button, row_number, column in (
-            (esc, '1', '1'), (tab, '1', '2'), (shift, '1', '3'), (home, '1', '4'), (pg_up, '1', '5'),
-            (control, '2', '1'), (option, '2', '2'), (meta, '2', '3'), (end, '2', '4'), (pg_down, '2', '5'),
+            (esc, '1', '1'), (tab, '1', '2'), (shift, '1', '3'), (home, '1', '4'),
+            (control, '2', '1'), (option, '2', '2'), (meta, '2', '3'), (end, '2', '4'),
+            (upper, '1', '2'), (hide, '1', '4'),
+            (left, '2', '1'), (down, '2', '2'), (right, '2', '3'), (keyboard, '2', '4'),
         ):
             expect(button).to_have_css('grid-row-start', row_number)
             expect(button).to_have_css('grid-column-start', column)
-        for button, glyph in ((tab, '⇥'), (shift, '⇧'), (control, '⌃'), (option, '⌥'), (meta, '⌘')):
+        expect(tab.locator('svg')).to_be_visible()
+        for button, glyph in ((shift, '⇧'), (control, '⌃'), (option, '⌥'), (meta, '⌘')):
             expect(button).to_have_css('font-size', '0px')
             self.assertIn(glyph, button.evaluate("key => getComputedStyle(key, '::after').content"))
 
         for width in (320, 390, 444):
             self.page.set_viewport_size({'width': width, 'height': 568})
             expect(main.get_by_role('button')).to_have_count(14)
-            check_buttons([hide, *main.get_by_role('button').all()])
-            edge, keys = hide.bounding_box(), main.bounding_box()
-            self.assertLessEqual(edge['y'] + edge['height'], keys['y'])
+            check_buttons(main.get_by_role('button').all())
+            dismiss, kbd, arrow = hide.bounding_box(), keyboard.bounding_box(), right.bounding_box()
+            self.assertEqual(dismiss['x'], kbd['x'])
+            self.assertGreaterEqual(kbd['x'], arrow['x'] + arrow['width'])
 
-        for button, key in ((esc, 'escape'), (tab, 'tab'), (home, 'home'), (end, 'end'), (pg_up, 'page_up'), (pg_down, 'page_down')):
+        keyboard.tap()
+        expect(field).not_to_be_focused()
+        expect(hide).to_be_visible()
+        keyboard.tap()
+        expect(field).to_be_focused()
+
+        for button, key in ((esc, 'escape'), (tab, 'tab'), (home, 'home'), (end, 'end')):
             button.tap()
             assert_pair(key)
-        upper = main.get_by_role('button', name='Up', exact=True)
         shift.tap()
         upper.tap()
         assert_pair('arrow_up', 'shift')
@@ -453,6 +483,7 @@ class LayoutTest(WorkspaceFixture):
         for button in (control, option):
             button.tap()
             expect(button).to_have_attribute('aria-pressed', 'true')
+            expect(button).to_have_css('background-color', held_fill)
         self.page.keyboard.insert_text('j')
         assert_pair('key_j', 'ctrl+alt', 'j', 106)
         expect(main.locator('[aria-pressed=true]')).to_have_count(0)
@@ -466,7 +497,19 @@ class LayoutTest(WorkspaceFixture):
         expect(hide).to_have_count(0)
         expect(trigger).to_have_attribute('aria-expanded', 'false')
         self.assertLess(joy.bounding_box()['x'], trigger.bounding_box()['x'])
+        self.assertLess(trigger.bounding_box()['x'], keyboard.bounding_box()['x'])
         expect(main.locator('[data-latch=ctrl]')).to_have_attribute('aria-pressed', 'false')
+
+        keyboard.tap()
+        expect(field).not_to_be_focused()
+        trigger.tap()
+        expect(hide).to_be_visible()
+        expect(field).not_to_be_focused()
+        hide.tap()
+        expect(trigger).to_be_visible()
+        expect(field).not_to_be_focused()
+        keyboard.tap()
+        expect(field).to_be_focused()
 
         trigger.press('Enter')
         expect(hide).to_be_focused()
