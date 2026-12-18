@@ -161,6 +161,8 @@ pub const Fake = struct {
     /// The payload `session.view` answers with, as JSON, for every session (null: one window holding
     /// the session's one block). Set under `mu`; owned by the test.
     view_payload: ?[]const u8 = null,
+    status_payload: []const u8 = "{\"records\":[]}",
+    status_reads: usize = 0,
     /// The last `session.focus_block`, `session.focus_window`, `session.new_split` or
     /// `session.resize_pane` it was asked for, as `block <id>`, `window <id>`, `split <anchor> <dir>` or
     /// `resize <before> <after> <dir> <ratio>` (read with `lastFocus`).
@@ -1028,6 +1030,10 @@ pub const Fake = struct {
                     }},
                 }},
             });
+        } else if (std.mem.eql(u8, method, "com.superlogical.terminal.program_status")) {
+            f.status_reads += 1;
+            const text = try arena.print("{{\"type\":\"response\",\"id\":{f},\"seq\":0,\"payload\":{s}}}", .{ std.json.fmt(id, .{}), f.status_payload });
+            return c.writeFrame(.text, text);
         } else if (std.mem.eql(u8, method, "com.superlogical.terminal.format") or std.mem.eql(u8, method, "com.superlogical.terminal.blob_read")) {
             const sid = strField(p, "session_id") orelse return f.respondError(c, id, "bad_request", 400, "session_id required");
             _ = f.findSession(sid) orelse return f.respondError(c, id, "session_not_found", 404, "session not found");
