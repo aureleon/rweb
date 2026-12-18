@@ -16,8 +16,8 @@ class AttentionTest(WorkspaceFixture):
         # Let transient notifications remain visible without counting as blocked work.
         self.frame(t='alert', session='s1', block='b3', kind='bell')
         expect(self.loc('#notice')).to_contain_text('bell', ignore_case=True)
-        self.frame(t='attention', pending=True, items=[])
         self.loc('#attention-toggle').click()
+        self.frame(t='attention', pending=True, items=[])
         expect(self.loc('#attention-list')).to_contain_text('Waiting for pane status')
         self.frame(t='attention', truncated=True, items=[])
         expect(self.loc('#attention-list')).to_contain_text('part of this workspace')
@@ -39,8 +39,17 @@ class AttentionTest(WorkspaceFixture):
         # A live removal concerns one status record. Another record may still be blocked.
         expect(row).to_contain_text('Review build plan')
         self.frame(t='attention', items=[])
-        expect(self.loc('#attention-count')).to_have_text('0')
-        expect(self.loc('#attention-list')).to_contain_text('No panes')
+        expect(self.loc('#attention-toggle')).to_be_hidden()
+        expect(self.loc('#tree')).to_be_hidden()
+        expect(self.loc('#attention-list')).to_contain_text('All caught up.')
+        self.page.get_by_role('button', name='Show all sessions').click()
+        expect(self.loc('#tree')).to_be_visible()
+        expect(self.loc('#attention-toggle')).to_be_hidden()
+        self.frame(t='alert', session='s1', block='b3', kind='bell')
+        expect(self.loc('#attention-toggle')).to_be_hidden()
+        self.frame(t='attention', items=[dict(session='s1', block='b1', kind='blocked')])
+        expect(self.loc('#attention-toggle')).to_be_visible()
+        expect(self.loc('#attention-count')).to_have_text('1')
 
     def test_attention_opens_the_named_pane(self):
         self.start('desktop', 1360, 900)
