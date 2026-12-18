@@ -61,6 +61,9 @@
 //!   dbg                           keyboard diagnostics (`?dbg=1`), logged only with --debug-input
 //! Server to client: see `hub.zig` (`tree`, `opened`, `theme`, `exited`, `closed`, `mode`, `rex`,
 //! `info`, `alert`, `attention`, `session_created`, `text`, `clip`, `ls`, `xfer`, `notice`, `error`, `pong`).
+//! `attention.items` names panes with outstanding blocked/error records. Its separate
+//! `statuses` array names confirmed indicators, including working, done, and observed
+//! terminal process outcomes. Absence is not success.
 //!
 //! Everything here is untrusted input: bounded, validated, and never trusted to be well formed.
 
