@@ -37,8 +37,8 @@ const state = {
   openedFromAlert: false,                 // true when switched via an alert toast (wait for `opened`, no auto-focus)
   cols: 80, rows: 24, historyRows: 0,
   soft: false,                            // a soft keyboard is in use
-  latched: {ctrl: false, alt: false, shift: false},
-  heldMods: {ctrl: 0, alt: 0, shift: 0},  // multi-touch modifier holds on #keys
+  latched: {ctrl: false, alt: false, shift: false, super: false},
+  heldMods: {ctrl: 0, alt: 0, shift: 0, super: 0},  // multi-touch modifier holds on #keys
   fontSize: K.clampFont(LS.get('fontSize', K.FONT_DEFAULT)),
   wheelSpeed: typeof savedWheelSpeed === 'string' && Object.hasOwn(WHEEL_SPEEDS, savedWheelSpeed) ? savedWheelSpeed : 'slow',
   exited: null, tried: false,             // tried: the remembered terminal has been looked for
@@ -242,10 +242,11 @@ function activeMods() {
     ctrl: Boolean(state.latched.ctrl || state.heldMods.ctrl > 0),
     alt: Boolean(state.latched.alt || state.heldMods.alt > 0),
     shift: Boolean(state.latched.shift || state.heldMods.shift > 0),
+    super: Boolean(state.latched.super || state.heldMods.super > 0),
   };
 }
 function clearLatched() {
-  state.latched = {ctrl: false, alt: false, shift: false};
+  state.latched = {ctrl: false, alt: false, shift: false, super: false};
   syncLatchButtons();
 }
 
@@ -253,7 +254,7 @@ function clearLatched() {
 // latched key through Rex so traditional and enhanced keyboard modes both work.
 function sendSoftChord(text, key = K.keyFromText(text)) {
   const mods = activeMods();
-  if (!mods.ctrl && !mods.alt && !mods.shift) return false;
+  if (!Object.values(mods).some(Boolean)) return false;
   if (!key) return false;
   if (!canType()) { if (state.current) notice(whyNot()); return true; }
   const typed = mods.shift ? K.keyText(key, true) : text;
@@ -481,6 +482,7 @@ $('more').title += '. ' + workspaceHint;
 for (const type of ['keydown', 'keyup']) {
   for (const target of [$('term'), $('more')]) target.addEventListener(type, e => {
     if (e.key !== 'F6' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || e.isComposing || !state.current) return;
+    if (target === $('term') && (virtualChords.has('f6') || Object.values(activeMods()).some(Boolean))) return;
     e.preventDefault(); e.stopImmediatePropagation();
     if (type === 'keyup') {
       if (target === $('more')) term.focus(); else $('more').focus();
@@ -496,7 +498,8 @@ term.attachCustomKeyEventHandler(e => {
   const previous = virtualChords.get(key);
   if (e.type === 'keyup') virtualChords.delete(key);
   const virtual = activeMods();
-  const modified = previous || e.ctrlKey || e.altKey || e.shiftKey || e.metaKey || virtual.ctrl || virtual.alt || virtual.shift;
+  const hasVirtual = Object.values(virtual).some(Boolean);
+  const modified = previous || hasVirtual || Object.values(deviceMods).some(Boolean);
   if (soft.on && e.type === 'keydown' && (softKey || !modified)) {
     // Backspace: with text in the box the input event does the deleting; with none, xterm sends DEL.
     if (e.key === 'Backspace') return term.textarea.value.length === 0;
@@ -519,7 +522,7 @@ term.attachCustomKeyEventHandler(e => {
   const isModifier = ['Alt', 'AltGraph', 'Control', 'Meta', 'Shift'].includes(e.key);
   let chord = previous;
   if (!chord) {
-    const useVirtual = action === 'press' && !isModifier && (virtual.ctrl || virtual.alt || virtual.shift);
+    const useVirtual = action === 'press' && !isModifier && hasVirtual;
     const mods = useVirtual ? K.mergeKeyMods(deviceMods, virtual).mods : deviceMods;
     let text = Array.from(e.key).length === 1 && e.key.codePointAt(0) >= 32 && e.key.codePointAt(0) !== 127 ? e.key : '';
     // Control can hide the printable key or combine with an Option-translated glyph.
@@ -752,9 +755,11 @@ function hostName() {
 }
 function renderHost() {
   const host = hostName();
+  const info = currentInfo();
   $('list-title').textContent = host;
   $('crumb-host').textContent = host;
-  $('ph-host').textContent = currentInfo() ? host : '';
+  $('ph-host').textContent = info ? host : '';
+  $('crumb-details').querySelector('.terminal-context').title = info ? `${host} / ${info.s.label}` : host;
 }
 function actionable(a) { return !!a && (a.kind === 'error' || a.kind === 'blocked'); }
 function updateTitleAndAlertDots() {
@@ -910,6 +915,7 @@ function renderStatus() {
   else if (state.observe) { banner = state.locked ? 'View only (locked by the server): nothing you do here changes anything.' : 'View only: typing and changes are off.'; }
   else if (state.exited !== null) { banner = `The program in this terminal exited (${state.exited}).`; }
   dot.className = 'dot ' + cls; dot.setAttribute('aria-label', label); dot.title = label;
+  dot.hidden = cls === 'good' && state.opened;
   const b = $('banner'); b.hidden = banner === null; $('banner-text').textContent = banner || ''; b.className = bad ? 'bad' : '';
   $('banner-act').hidden = !waiting;
   $('list-reconnect').hidden = !waiting;
@@ -1121,6 +1127,7 @@ function handleMessage(m) {
           }
         }
         renderInfo();
+        renderHeaderStatus();
       }
       break;
     case 'attention': reconcileAttention(m); break;
@@ -1290,7 +1297,7 @@ function updateWorkspace() {
 }
 function renderAll() { renderTree(); renderCrumb(); updateControls(); updateWorkspace(); updateTitleAndAlertDots(); }
 
-// Show terminal details under the workspace name.
+// Show live terminal details beside the host and session on wider screens.
 function shortPath(p) { return K.shortPwd(p); }
 $('ports').onkeydown = e => {
   if (e.altKey || e.ctrlKey || e.metaKey || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
@@ -1301,7 +1308,7 @@ $('ports').onkeydown = e => {
   else ports.scrollLeft += (e.key === 'ArrowRight' ? 1 : -1) * Math.max(32, ports.clientWidth / 2);
 };
 function renderInfo() {
-  const i = state.current ? state.info : null, sub = $('crumb-sub'), ports = $('ports');
+  const i = state.opened ? state.info : null, sub = $('crumb-sub'), ports = $('ports');
   const listeners = (i?.ports || []).map(p => ':' + p).join(' ');
   if (ports.textContent !== listeners) {
     ports.textContent = listeners;
@@ -1311,7 +1318,6 @@ function renderInfo() {
   if (!i) return;
   const bits = [];
   const statusMsg = K.cleanAlertText(i.status_msg, 160);
-  if (i.state && i.state !== 'idle') { const d = el('span', 'sdot ' + i.state); d.title = statusMsg || (i.state === 'blocked' ? K.detailLabel(i.status_kind) : i.state); sub.append(d); }
   if (statusMsg) bits.push(statusMsg + (Number.isInteger(i.progress) ? ` ${i.progress}%` : ''));
   else if (i.state === 'blocked') bits.push(K.detailLabel(i.status_kind));
   const what = !statusMsg && K.cleanAlertText(i.program || i.title, 120);
@@ -1329,8 +1335,10 @@ function pollInfo() {
 function renderCrumb() {
   renderHost();
   const info = currentInfo();
-  $('crumb-session').textContent = info ? info.s.label : 'Sessions';
-  $('crumb-main').title = [hostName(), info?.s.label].filter(Boolean).join(' / ');
+  $('crumb-pane').textContent = info?.b.label || 'Sessions';
+  $('crumb-pane').title = info?.b.label || '';
+  $('crumb-session').textContent = info?.s.label || '';
+  renderHeaderStatus(info);
   const tabs = $('tabs'), focused = tabs.contains(document.activeElement) && document.activeElement.dataset.block;
   tabs.replaceChildren();
   $('tabsel').hidden = true;
@@ -1509,6 +1517,24 @@ function markPane(button, sid, bid, signal = paneSignal(sid, bid)) {
   const dot = el('span', 'sdot ' + signal.state); dot.setAttribute('aria-hidden', 'true'); button.prepend(dot);
   button.setAttribute('aria-description', label); button.title = label;
   button.classList.toggle('needs-input', signal.state === 'error' || signal.state === 'blocked');
+}
+function renderHeaderStatus(info = currentInfo()) {
+  let signal = null;
+  if (info && available() && sessionOnline(info.s.id)) {
+    signal = paneSignal(info.s.id, info.b.id);
+    if (signal?.state === 'bell' || signal?.state === 'notify') signal = null;
+    const live = state.opened && state.info;
+    if (!signal && live && (!state.attentionSnapshot || state.attentionPending || state.attentionPartial) &&
+        Object.hasOwn(signalNames, live.state) && live.state !== 'bell' && live.state !== 'notify') signal = live;
+  }
+  for (const id of ['crumb-status', 'ph-status']) {
+    const status = $(id);
+    status.replaceChildren();
+    status.hidden = !signal;
+    markPane(status, info?.s.id, info?.b.id, signal);
+    if (signal) status.setAttribute('aria-label', signalNames[signal.state]);
+    else status.removeAttribute('aria-label');
+  }
 }
 function statusSummary(sid, blocks) {
   const counts = new Map();
@@ -1871,18 +1897,6 @@ function renderPhoneChrome() {
   if (picker.hidden && picker.getAttribute('aria-expanded') === 'true') closePop(false);
   $('ph-tab').textContent = info?.b.label || '';
   $('ph-ses').textContent = info?.s.label || '';
-  const status = $('ph-status');
-  const signal = info && paneSignal(info.s.id, info.b.id);
-  status.replaceChildren();
-  status.hidden = !signal || signal.state === 'bell' || signal.state === 'notify';
-  if (status.hidden) {
-    status.removeAttribute('aria-label');
-    status.removeAttribute('aria-description');
-    status.removeAttribute('title');
-  } else {
-    markPane(status, info.s.id, info.b.id, signal);
-    status.setAttribute('aria-label', signalNames[signal.state]);
-  }
 }
 
 // Suppress the synthesized mouse focus change, leaving the touch click available in WebKit.
@@ -1915,10 +1929,19 @@ function phonePanePicker(pop, typing) {
       closePop(!typing);
       if (stillView(held)) splitPane(below);
     });
-    action.dataset.paneSplit = '';
+    action.dataset.paneWrite = '';
     action.disabled = !canManage() || !sessionOnline(s.id);
     if (typing) action.onmousedown = keepPaneTyping;
   }
+  const manage = paneAction(pop, 'Manage pane…', () => {
+    if (!stillView(held) || !canType()) return;
+    openPaneActions(buildPhonePaneActions);
+  });
+  if (typing) manage.onmousedown = keepPaneTyping;
+}
+function openPaneActions(build) {
+  closePop(false);
+  openPop($('pane-picker'), build);
 }
 $('pane-picker').onmousedown = keepPaneTyping;
 $('pane-picker').onclick = event => {
@@ -2114,66 +2137,72 @@ function newFloatingPane(s, w) {
   notePaneChange(s, w);
   send({t: 'float_new', session: s.id, ...(w ? {window: w.id} : {})});
 }
+function paneAction(pop, label, action) {
+  const button = item(pop, label, action);
+  button.dataset.paneWrite = '';
+  button.disabled = !canType();
+  return button;
+}
 function buildMovePaneMenu(pop, s, b) {
-  const w = K.windowOf(s, b.id);
-  const others = s.blocks.filter(x => x.id !== b.id);
-  if (!others.length) { pop.append(el('div', 'dim', 'No other panes in this session.')); return; }
-  for (const o of others) {
-    item(pop, `Swap with ${o.label}`, () => {
-      closePop(); notePaneChange(s, w);
-      send({t: 'swap_panes', session: s.id, block: b.id, other: o.id});
-    }).disabled = !canManage();
-    item(pop, `Move right of ${o.label}`, () => {
-      closePop(); notePaneChange(s, w);
-      send({t: 'move_pane', session: s.id, block: b.id, anchor: o.id, side: 'right'});
-    }).disabled = !canManage();
-    item(pop, `Move below ${o.label}`, () => {
-      closePop(); notePaneChange(s, w);
-      send({t: 'move_pane', session: s.id, block: b.id, anchor: o.id, side: 'bottom'});
-    }).disabled = !canManage();
+  item(pop, '‹ Back to pane actions', () => openPaneActions(buildPhonePaneActions));
+  pop.append(el('div', 'pop-rule'));
+  const w = K.windowOf(s, b.id), held = holdView();
+  for (const other of s.blocks.filter(o => o.id !== b.id)) {
+    paneAction(pop, `Swap with ${other.label}`, () => {
+      closePop(); if (!stillView(held) || !canType()) return;
+      notePaneChange(s, w);
+      send({t: 'swap_panes', session: s.id, block: b.id, other: other.id});
+    });
+    for (const [side, direction] of [['right', 'right of'], ['bottom', 'below']]) {
+      paneAction(pop, `Move ${direction} ${other.label}`, () => {
+        closePop(); if (!stillView(held) || !canType()) return;
+        notePaneChange(s, w);
+        send({t: 'move_pane', session: s.id, block: b.id, anchor: other.id, side});
+      });
+    }
   }
 }
-function phoneMore(pop) {
-  const ct = currentTab(), info = ct && ct.info;
-  const rule = () => pop.append(el('div', 'pop-rule'));
-  if (info) {
-    const {s, b} = info;
-    const {w, p} = currentPaneInWindow(s, b.id);
-    const fl = w ? K.floatingLayers(w) : {visible: [], minimized: []};
-    item(pop, 'Close pane…', async () => { closePop(); if (await confirmAction({title: 'Close this pane?', message: `The program running in "${b.label}" will end.`, ok: 'Close pane'})) send({t: 'close_block', session: s.id, block: b.id}); }).disabled = !canManage();
-    item(pop, 'Rename pane…', async () => { closePop(); const l = await ask({title: 'Rename pane', label: 'Name', value: b.label, ok: 'Rename'}); if (l) send({t: 'rename_block', session: s.id, block: b.id, label: l}); }).disabled = !canManage();
-    if (s.blocks.length > 1) item(pop, 'Move pane…', () => { closePop(); openPop($('more'), p2 => buildMovePaneMenu(p2, s, b), 'Move pane'); }).disabled = !canManage();
-    if (p && p.f) {
-      if (w && K.splitPanes(w).tiled.length > 0) item(pop, 'Dock pane', () => { closePop(); dockPane(s, w, b.id); }).disabled = !canManage();
-      item(pop, p.m ? 'Restore floating pane' : 'Minimize floating pane', () => {
-        closePop(); send({t: 'layer', session: s.id, block: b.id, action: p.m ? 'restore' : 'minimize'});
-      }).disabled = !canManage();
-    } else if (p) {
-      item(pop, 'Float pane', () => { closePop(); notePaneChange(s, w); send({t: 'float', session: s.id, block: b.id}); }).disabled = !canManage();
+function buildPhonePaneActions(pop) {
+  item(pop, '‹ Back to panes', () => openPaneActions(menu => phonePanePicker(menu, false)));
+  const info = currentInfo();
+  if (!info) return;
+  pop.append(el('div', 'pop-rule'));
+  const {s, b} = info, held = holdView();
+  const {w, p} = currentPaneInWindow(s, b.id);
+  paneAction(pop, 'Rename pane…', async () => {
+    closePop();
+    const label = await ask({title: 'Rename pane', label: 'Name', value: b.label, ok: 'Rename'});
+    if (label && stillView(held) && canType()) send({t: 'rename_block', session: s.id, block: b.id, label});
+  });
+  if (s.blocks.length > 1) {
+    paneAction(pop, 'Move pane…', () => openPaneActions(menu => buildMovePaneMenu(menu, s, b)));
+  }
+  if (p?.f) {
+    if (K.splitPanes(w).tiled.length) {
+      paneAction(pop, 'Dock pane', () => { closePop(); dockPane(s, w, b.id); });
     }
-    for (const ml of fl.minimized) {
-      const first = ml.panes.find(x => x.t !== false) || ml.panes[0];
+    paneAction(pop, p.m ? 'Restore floating pane' : 'Minimize floating pane', () => {
+      closePop(); send({t: 'layer', session: s.id, block: b.id, action: p.m ? 'restore' : 'minimize'});
+    });
+  } else if (p) {
+    paneAction(pop, 'Float pane', () => { closePop(); notePaneChange(s, w); send({t: 'float', session: s.id, block: b.id}); });
+  }
+  if (w) {
+    for (const layer of K.floatingLayers(w).minimized) {
+      const first = layer.panes.find(x => x.t !== false) || layer.panes[0];
       if (!first || first.b === b.id) continue;
       const name = first.l || blockLabel(s, first.b) || 'floating pane';
-      item(pop, `Restore ${name}`, () => {
+      paneAction(pop, `Restore ${name}`, () => {
         closePop(); send({t: 'layer', session: s.id, block: first.b, action: 'restore'}); openBlock(s.id, first.b);
-      }).disabled = !canManage();
+      });
     }
-    rule();
-    item(pop, 'New floating pane', () => { closePop(); newFloatingPane(s, w); }).disabled = !canManage();
-    item(pop, 'New tab', () => { closePop(); newTab(); }).disabled = !canManage();
-    rule();
   }
-  buildActions(pop);
-  rule();
-  item(pop, 'Settings…', () => showSettings($('more')), 'pop-settings');
-  if (info) {
-    rule();
-    item(pop, 'Rename session…', async () => { closePop(); const l = await ask({title: 'Rename session', label: 'Name', value: info.s.label, ok: 'Rename'}); if (l) send({t: 'rename_session', session: info.s.id, label: l}); }).disabled = !canManage();
-    const cs = item(pop, 'Close session…', async () => { closePop(); if (await confirmAction({title: 'Close session?', message: `"${info.s.label}" and every terminal in it will end, and the programs running in them.`, ok: 'Close session'})) send({t: 'destroy_session', session: info.s.id}); });
-    cs.disabled = !canManage(); cs.classList.add('danger');
-  }
-  updateControls();
+  paneAction(pop, 'New floating pane', () => { closePop(); newFloatingPane(s, w); });
+  paneAction(pop, 'Close pane…', async () => {
+    closePop();
+    const confirmed = await confirmAction({title: 'Close this pane?', message: `The program running in "${b.label}" will end.`, ok: 'Close pane'});
+    if (confirmed && stillView(held) && canType()) send({t: 'close_block', session: s.id, block: b.id});
+  }).classList.add('danger');
 }
 
 // Swipes, as Rex for iOS takes them: across the terminal to the next or previous pane of the tab,
@@ -2223,12 +2252,31 @@ function updateControls() {
   if (picker.getAttribute('aria-expanded') === 'true') {
     if (picker.hidden || picker.disabled) closePop(false);
     else {
-      for (const action of $('pop').querySelectorAll('[data-pane-split]')) action.disabled = !canManage();
+      for (const action of $('pop').querySelectorAll('[data-pane-write]')) action.disabled = !canType();
     }
   }
   const canToggleObserve = !state.locked && (available() || (state.manageHosts && bridgeAvailable()));
   { const eye = $('list-eye'); eye.setAttribute('aria-pressed', String(state.observe)); eye.disabled = !canToggleObserve; eye.title = state.locked ? 'View only (locked by the server)' : 'View only'; }
   $('menu').setAttribute('aria-expanded', String($('list').classList.contains('open')));
+  const keysEnabled = ready() && canType();
+  $('key-compose').disabled = !keysEnabled;
+  const comboItem = $('pop-key-combos');
+  if (comboItem) comboItem.disabled = !keysEnabled;
+  if (!keysEnabled || (isPhone() && phoneScreen() !== 'term')) {
+    setKeyCombos(false);
+    if (isPhone()) setMoreKeys(false);
+  }
+  const download = $('pop-dl'), upload = $('pop-ul');
+  if (download && upload) {
+    const focused = document.activeElement;
+    download.hidden = !state.canDownload; upload.hidden = !state.canUpload || !localFiles();
+    download.disabled = upload.disabled = !keysEnabled;
+    const empty = $('tool-files-empty'), filesTab = $('tool-tab-files');
+    empty.hidden = !download.hidden || !upload.hidden;
+    if (empty.hidden) filesTab.removeAttribute('aria-describedby');
+    else filesTab.setAttribute('aria-describedby', empty.id);
+    if (popFor === $('more') && [download, upload].includes(focused) && (focused.hidden || focused.disabled)) filesTab.focus();
+  }
   const fit = $('pop-fit'); if (fit) fit.disabled = !ready() || !canManage();
   const ro = $('pop-ro'); if (ro) { ro.setAttribute('aria-pressed', String(state.observe)); ro.disabled = !canToggleObserve; ro.textContent = state.locked ? 'View only (locked by the server)' : 'View only'; }
   const hi = $('pop-hist'); if (hi) hi.disabled = !ready() || state.historyRows === 0;
@@ -2245,6 +2293,7 @@ function openBlock(session, block, restoring, fromAlert) {
   if (restoring) startRestore(); else stopRestore();
   state.pendingNew = null;
   state.current = {session, block}; state.opened = false; state.openedFromAlert = !!fromAlert; state.exited = null; state.viewGen++; setTabLast(state.current); LS.set('last', state.current);
+  state.info = null; renderInfo();
   const existingAlert = state.alerts.get(K.alertKey(session, block));
   if (existingAlert && (existingAlert.kind === 'bell' || existingAlert.kind === 'notify')) state.alerts.delete(K.alertKey(session, block));
   forgetPaste(); copyPendingView = null;
@@ -2805,6 +2854,12 @@ function measureView() {
 }
 function applyView(force) {
   const next = measureView(), prev = views.now;
+  const phone = next.view === 'phone';
+  if (prev && (prev.view === 'phone') !== phone) {
+    setMoreKeys(false);
+    setKeyCombos(false);
+  }
+  $('key-compose').setAttribute('aria-controls', phone ? 'keys-main' : 'key-combos');
   const root = document.documentElement;
   root.dataset.view = next.view;
   root.toggleAttribute('data-narrow', next.narrow);
@@ -2813,7 +2868,7 @@ function applyView(force) {
   // A different view (or a desktop window crossing the narrow width) sets the list up as that view
   // starts it; anything else leaves the list as the person left it.
   const changed = force || !prev || prev.view !== next.view || prev.overlay !== next.overlay;
-  const menu = $('menu'), phone = next.view === 'phone';
+  const menu = $('menu');
   menu.setAttribute('aria-label', phone ? 'Back to sessions' : 'Sessions and terminals');
   renderHost();
   if (!phone) {
@@ -2950,6 +3005,11 @@ function openPop(anchor, build, title, focusFirst = true) {
   closePop(focusFirst);
   const pop = $('pop'); pop.replaceChildren();
   const sheet = typeof title === 'string';
+  const tools = build === buildTools;
+  pop.classList.toggle('tools-pop', tools);
+  pop.setAttribute('role', tools ? 'dialog' : 'menu');
+  if (tools) pop.setAttribute('aria-labelledby', 'more');
+  else pop.removeAttribute('aria-labelledby');
   pop.classList.toggle('sheet', sheet);
   pop.classList.toggle('host-pop', anchor === $('host-picker'));
   pop.classList.toggle('pane-pop', anchor === $('pane-picker'));
@@ -2965,8 +3025,9 @@ function openPop(anchor, build, title, focusFirst = true) {
   if (!sheet) {
     const r = anchor.getBoundingClientRect(), h = pop.offsetHeight;
     // Below the button, or above it when it sits low (the phone list's bottom bar).
-    const below = r.bottom + 4 + h <= innerHeight || r.top < innerHeight / 2;
-    pop.style.top = Math.round(below ? r.bottom + 4 : Math.max(6, r.top - 4 - h)) + 'px';
+    const gap = tools ? 6 : 4;
+    const below = tools || r.bottom + gap + h <= innerHeight || r.top < innerHeight / 2;
+    pop.style.top = Math.round(below ? r.bottom + gap : Math.max(6, r.top - gap - h)) + 'px';
     pop.style.left = Math.max(6, Math.min(innerWidth - pop.offsetWidth - 6, anchor === $('host-picker') ? r.left : r.right - pop.offsetWidth)) + 'px';
   }
   anchor.setAttribute('aria-expanded', 'true'); popFor = anchor;
@@ -2977,13 +3038,16 @@ document.addEventListener('pointerdown', e => {
 });
 document.addEventListener('focusin', e => { if (popFor && !popFor.contains(e.target) && !$('pop').contains(e.target)) closePop(false); });
 document.addEventListener('keydown', e => {
-  if (!['ArrowDown', 'ArrowUp'].includes(e.key) || !e.target.matches('button[aria-haspopup="menu"]')) return;
+  if (!['ArrowDown', 'ArrowUp'].includes(e.key) || !e.target.matches('#more, button[aria-haspopup="menu"]')) return;
   e.preventDefault();
   if (popFor !== e.target) e.target.click();
-  const buttons = $('pop').querySelectorAll('button:not(:disabled)');
+  const pop = $('pop');
+  const buttons = pop.classList.contains('tools-pop')
+    ? toolActions(pop) : [...pop.querySelectorAll('button:not(:disabled)')];
   if (popFor && buttons.length) buttons[e.key === 'ArrowDown' ? 0 : buttons.length - 1].focus();
 });
 $('pop').addEventListener('keydown', e => {
+  if (e.currentTarget.classList.contains('tools-pop')) { toolKeydown(e); return; }
   if (e.key === 'Tab') { closePop(); return; }  // continue from the trigger in document order
   if (e.key === 'Escape') { e.preventDefault(); closePop(); return; }
   if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
@@ -2995,7 +3059,14 @@ $('pop').addEventListener('keydown', e => {
   buttons[next].focus();
 });
 addEventListener('resize', () => { if (popFor) closePop(); });
-function item(pop, text, on, id) { const b = el('button', '', text); b.setAttribute('role', 'menuitem'); if (id) b.id = id; b.onclick = () => { on(b); }; pop.append(b); return b; }
+function item(pop, text, on, id) {
+  const button = el('button', '', text); button.type = 'button';
+  if (!pop.closest('.tools-pop')) button.setAttribute('role', 'menuitem');
+  if (id) button.id = id;
+  button.onclick = () => on(button);
+  pop.append(button);
+  return button;
+}
 // The view is set up once the popovers it may close exist.
 applyView(true);
 
@@ -3006,7 +3077,7 @@ function renderUpdate() {
   if (state.update) more.setAttribute('aria-label', `Tools (rweb ${state.update} is available)`);
   else more.removeAttribute('aria-label');
 }
-$('more').onclick = () => openPop($('more'), isPhone() ? phoneMore : buildMore);
+$('more').onclick = () => openPop($('more'), buildTools);
 $('list-settings').onclick = () => showSettings($('list-settings'));
 $('list-eye').onclick = () => { if (!state.locked) send({t: 'observe', on: !state.observe}); };
 $('attention-toggle').onclick = () => { state.attentionOnly = !state.attentionOnly; renderTree(); };
@@ -3015,45 +3086,95 @@ $('find-terminal').onclick = () => {
   if (state.attentionOnly) { state.attentionOnly = false; renderTree(); }
   setList(true); $('list-search').focus();
 };
-// Keep terminal actions in More. Both views share the settings dialog.
-function buildMore(pop) {
-  buildActions(pop);
-  pop.append(el('div', 'pop-rule'));
-  item(pop, 'Settings…', () => showSettings($('more')), 'pop-settings');
-  updateControls();
+function toolActions(pop) {
+  return [...pop.querySelectorAll('button:not(:disabled, [hidden], [role="tab"])')].filter(button => !button.closest('[hidden]'));
 }
-function buildActions(pop) {
-  item(pop, 'Copy text…', () => { closePop(); requestCopy(); }, 'pop-copy').disabled = !ready();
-  const clip = item(pop, 'Text copied in the terminal…', () => { closePop(); copyPendingView = holdView(); try { term.blur(); } catch {} send({t: 'clip'}); }, 'pop-clip');
-  clip.disabled = !ready(); clip.title = 'Shows the last text a program such as vim or tmux copied inside the terminal, so you can copy it to your phone';
-  clip.append(el('small', 'hint', 'What vim, tmux or similar last copied'));
-  item(pop, 'Paste…', () => { closePop(); doPaste(); }, 'pop-paste').disabled = !ready() || !canManage();
-  if (state.canDownload) item(pop, 'Download a file…', () => { closePop(); openFiles(); }, 'pop-dl').disabled = !ready() || !canManage() || !sessionOnline(state.current?.session);
-  if (state.canUpload && localFiles()) item(pop, 'Upload files…', () => { closePop(); xf.pick = holdView(); $('upfile').click(); }, 'pop-ul').disabled = !ready() || !canManage();
+function selectToolTab(pop, selected) {
+  const tabs = pop.querySelectorAll('[role="tab"]');
+  for (const tab of tabs) {
+    const current = tab === selected;
+    tab.setAttribute('aria-selected', String(current));
+    tab.tabIndex = current ? 0 : -1;
+    $(tab.getAttribute('aria-controls')).hidden = !current;
+  }
+}
+function toolKeydown(e) {
+  const pop = e.currentTarget, tabs = [...pop.querySelectorAll('[role="tab"]')];
+  const active = e.target, current = tabs.find(tab => tab.tabIndex === 0);
+  const actions = toolActions(pop);
+  if (e.key === 'Escape') { e.preventDefault(); closePop(); return; }
+  if (e.key === 'Tab') {
+    // macOS Safari can skip buttons in its default Tab order. Keep the panel traversable.
+    const order = [current, ...actions];
+    const next = order[order.indexOf(active) + (e.shiftKey ? -1 : 1)];
+    if (next) { e.preventDefault(); next.focus(); }
+    else closePop();
+    return;
+  }
+  const index = tabs.indexOf(active);
+  if (index >= 0 && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) {
+    e.preventDefault();
+    const next = e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1
+      : (index + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+    selectToolTab(pop, tabs[next]);
+    tabs[next].focus();
+  }
+  if (actions.length && ['ArrowUp', 'ArrowDown'].includes(e.key)) {
+    e.preventDefault();
+    const index = actions.indexOf(active);
+    const next = index === -1 ? (e.key === 'ArrowDown' ? 0 : actions.length - 1)
+      : index + (e.key === 'ArrowDown' ? 1 : -1);
+    (actions[next] || current).focus();
+  }
+}
+function buildTools(pop) {
+  const tablist = el('div', 'tool-tabs');
+  tablist.setAttribute('role', 'tablist');
+  tablist.setAttribute('aria-label', 'Tool categories');
+  pop.append(tablist);
+  for (const [id, label, build] of [
+    ['clipboard', 'Clipboard', buildToolClipboard],
+    ['files', 'Files', buildToolFiles],
+    ['terminal', 'Terminal', buildToolTerminal],
+  ]) {
+    const tab = el('button', '', label);
+    const panel = el('div', 'tool-panel');
+    tab.type = 'button'; tab.id = 'tool-tab-' + id; panel.id = 'tool-panel-' + id;
+    tab.setAttribute('role', 'tab');
+    tab.setAttribute('aria-controls', panel.id);
+    tab.onclick = () => { selectToolTab(pop, tab); tab.focus(); };
+    panel.setAttribute('role', 'tabpanel');
+    panel.setAttribute('aria-labelledby', tab.id);
+    tablist.append(tab); pop.append(panel);
+    build(panel);
+  }
+  selectToolTab(pop, tablist.firstElementChild);
+  const shared = el('div', 'tool-shared');
+  pop.append(shared);
   const held = holdView();
-  item(pop, 'Find in this pane…', () => {
+  item(shared, 'Find in this pane…', () => {
     closePop();
     if (ready() && stillView(held)) openPaneFind(held);
   }, 'pop-find').disabled = !ready();
-  // Keep keys reserved by the browser or workspace available to terminal programs.
-  for (const [label, code, mods] of [['Ctrl+W', 'key_w', {ctrl: true}], ['Ctrl+U', 'key_u', {ctrl: true}], ['F6', 'f6', {}]]) {
-    item(pop, 'Send ' + label, () => {
-      closePop();
-      if (!stillView(held) || !ready() || !canType()) return;
-      state.lastKeyAt = Date.now(); clearAlert(state.current.session, state.current.block);
-      for (const action of ['press', 'release']) send({t: 'key', key: K.keyObject(code, mods, action, '')});
-      term.focus();
-    }).disabled = !ready() || !canManage();
-  }
-  item(pop, 'Clear screen', () => { closePop(); if (ready()) send({t: 'term_action', action: 'clear', session: state.current.session, block: state.current.block}); }).disabled = !ready() || !canManage();
-  item(pop, 'Reset terminal…', async () => {
-    closePop();
-    const held = holdView();                         // the terminal the question is about
-    if (!await confirmAction({title: 'Reset the terminal?', message: 'It returns to its starting state and the screen and scrollback are cleared. Programs keep running.', ok: 'Reset'})) return;
-    if (!stillView(held)) { notice(VIEW_CHANGED); return; }
-    if (!canType() || !ready()) { notice(whyNot()); return; }
-    send({t: 'term_action', action: 'reset', session: held.session, block: held.block});
-  }).disabled = !ready() || !canManage();
+  item(shared, 'Settings…', () => showSettings($('more')), 'pop-settings');
+  updateControls();
+}
+function buildToolClipboard(pop) {
+  item(pop, 'Copy text…', () => { closePop(); requestCopy(); }, 'pop-copy').disabled = !ready();
+  item(pop, 'Paste…', () => { closePop(); doPaste(); }, 'pop-paste').disabled = !ready() || !canManage();
+  const clip = item(pop, 'Text copied in the terminal…', () => { closePop(); copyPendingView = holdView(); try { term.blur(); } catch {} send({t: 'clip'}); }, 'pop-clip');
+  clip.disabled = !ready(); clip.title = 'Shows the last text a program such as vim or tmux copied inside the terminal, so you can copy it to your phone';
+  clip.append(el('small', 'hint', 'What vim, tmux or similar last copied'));
+}
+function buildToolFiles(pop) {
+  item(pop, 'Download a file…', () => { closePop(); openFiles(); }, 'pop-dl');
+  item(pop, 'Upload files…', () => { closePop(); xf.pick = holdView(); $('upfile').click(); }, 'pop-ul');
+  const empty = el('p', 'tool-empty dim', 'File transfer is unavailable for this terminal.');
+  empty.id = 'tool-files-empty'; empty.setAttribute('role', 'status');
+  pop.append(empty);
+}
+function buildToolTerminal(pop) {
+  item(pop, 'Load all scrollback', () => { closePop(); send({t: 'more_history'}); }, 'pop-hist');
   item(pop, 'Fit terminal to this window…', async () => {
     closePop();
     const d = fitAddon.proposeDimensions(), held = holdView();
@@ -3061,7 +3182,30 @@ function buildActions(pop) {
     if (!stillView(held)) { notice(VIEW_CHANGED); return; }
     if (canType()) send({t: 'fit', cols: d.cols, rows: d.rows, session: held.session, block: held.block}); else notice(whyNot());
   }, 'pop-fit');
-  item(pop, 'Load all scrollback', () => { closePop(); send({t: 'more_history'}); }, 'pop-hist');
+  if (!isPhone() && !$('key-compose').getClientRects().length) {
+    item(pop, $('key-combos').hidden ? 'Key combinations' : 'Hide key combinations', () => {
+      closePop(false);
+      const show = $('key-combos').hidden;
+      setKeyCombos(show);
+      if (show) $('key-combos').querySelector('button').focus({preventScroll: true});
+      else term.focus();
+    }, 'pop-key-combos').disabled = !ready() || !canType();
+  }
+  item(pop, 'Clear screen', () => { closePop(); if (ready()) send({t: 'term_action', action: 'clear', session: state.current.session, block: state.current.block}); }).disabled = !ready() || !canManage();
+  const reset = item(pop, 'Reset terminal…', async () => {
+    closePop();
+    const held = holdView();                         // the terminal the question is about
+    if (!await confirmAction({title: 'Reset the terminal?', message: 'It returns to its starting state and the screen and scrollback are cleared. Programs keep running.', ok: 'Reset'})) return;
+    if (!stillView(held)) { notice(VIEW_CHANGED); return; }
+    if (!canType() || !ready()) { notice(whyNot()); return; }
+    send({t: 'term_action', action: 'reset', session: held.session, block: held.block});
+  });
+  reset.disabled = !ready() || !canManage();
+  reset.classList.add('danger');
+  if (isPhone() && currentInfo()) {
+    pop.append(el('div', 'pop-rule'));
+    item(pop, 'New tab', () => { closePop(); newTab(); }).disabled = !canManage();
+  }
 }
 // Freeze the local renderer's text on open. No bridge request competes with Copy text.
 let findView = null, findText = '', findHits = [], findIndex = 0, findPage = null;
@@ -3665,6 +3809,58 @@ async function doPaste() {
 }
 
 // ---- the key row ----
+function setKeyCombos(show) {
+  const row = $('key-combos');
+  if (row.hidden === !show) return;
+  const latches = $('keys-latches');
+  const mods = (show ? latches : row).querySelectorAll('[data-latch]:not([data-latch="super"])');
+  if (show) row.prepend(...mods);
+  else {
+    latches.append(...mods);
+    clearLatched();
+  }
+  row.hidden = !show;
+  $('key-compose').setAttribute('aria-expanded', String(show));
+}
+
+function setMoreKeys(open) {
+  const more = $('keys-more');
+  if (open === !more.hidden) return;
+  const keys = $('keys'), mods = $('keys-mods'), compose = $('key-compose');
+  const toggle = $('keys-pad').querySelector('[data-pos="toggle"]');
+  const home = keys.querySelector('[data-home]'), end = keys.querySelector('[data-end]');
+  const pageUp = keys.querySelector('[data-page="page_up"]');
+  const pageDown = keys.querySelector('[data-page="page_down"]');
+  const paste = keys.querySelector('[data-paste]'), meta = keys.querySelector('[data-latch="super"]');
+  const phone = isPhone();
+
+  more.hidden = !open;
+  keys.classList.toggle('expanded', open);
+  $('keys-tray-edge').hidden = !(open && phone);
+  toggle.setAttribute('aria-expanded', String(open));
+  toggle.textContent = open ? '⌄' : '⌃';
+
+  if (!open) {
+    more.prepend(home, end, pageUp, pageDown);
+    more.append(paste);
+    $('joy').after(compose);
+  } else if (phone) {
+    mods.append(home, end, pageUp, pageDown, meta);
+  } else {
+    mods.append(home, end, paste);
+    more.prepend(compose);
+  }
+
+  if (phone) {
+    compose.setAttribute('aria-expanded', String(open));
+    if (!open) {
+      $('key-combos').prepend(meta);
+      clearLatched();
+    }
+  }
+  requestAnimationFrame(layout);
+}
+
 (function buildKeys() {
   const main = $('keys-main'), more = $('keys-more');
   const make = (k, parent) => {
@@ -3673,28 +3869,51 @@ async function doPaste() {
     if (k.title) { b.title = k.title; b.setAttribute('aria-label', k.title); }
     if (k.latch) { b.dataset.latch = k.latch; b.setAttribute('aria-pressed', 'false'); }
     if (k.tone) b.dataset.tone = k.tone;
-    if (k.key === 'enter') b.dataset.enter = '';
+    if (['enter', 'tab', 'home', 'end'].includes(k.key)) b.dataset[k.key] = '';
+    if (k.key === 'page_up' || k.key === 'page_down') b.dataset.page = k.key;
     if (k.po) { b.style.setProperty('--po', k.po); b.dataset.po = k.po; }
     if (k.sym) b.dataset.sym = k.sym;
-    b._k = k; parent.append(b);
+    b._k = k; parent.append(b); return b;
+  };
+  const combos = $('key-combos');
+  const compose = $('key-compose');
+  compose.onclick = event => {
+    if (!ready() || !canType()) return;
+    if (isPhone()) {
+      setMoreKeys(true);
+      if (event.detail === 0) $('keys-tray-close').focus({preventScroll: true});
+      else term.focus();
+      return;
+    }
+    setKeyCombos(combos.hidden);
+    if (combos.hidden) return;
+    if (event.detail === 0) combos.querySelector('button').focus({preventScroll: true});
+    else term.focus();
+  };
+  make({label: 'Meta', latch: 'super', sym: '⌘', title: 'Meta (Command)'}, combos);
+  make({label: 'F6', key: 'f6'}, combos).id = 'key-combos-f6';
+  const close = el('button', '', '×'); close.id = 'key-combos-close';
+  close.setAttribute('aria-label', 'Hide key combinations');
+  close.onclick = () => { setKeyCombos(false); term.focus(); };
+  combos.append(close);
+  combos.addEventListener('keydown', e => {
+    if (e.key !== 'Escape') return;
+    e.preventDefault(); setKeyCombos(false);
+    if (compose.getClientRects().length) compose.focus({preventScroll: true});
+    else term.focus();
+  });
+  $('keys-tray-close').onclick = event => {
+    setMoreKeys(false);
+    if (event.detail === 0) compose.focus({preventScroll: true});
   };
   K.ROW_MAIN.forEach(k => make(k, main));
-  const toggle = el('button', '', '⌃'); toggle.setAttribute('aria-label', 'More keys'); toggle.setAttribute('aria-expanded', 'false');
-  toggle.dataset.sym = '⋯';
-  const toggleKeys = () => {
-    const open = $('keys-more').hidden;
-    $('keys-more').hidden = !open;
-    toggle.setAttribute('aria-expanded', String(open));
-    toggle.textContent = open ? '⌄' : '⌃';
-    toggle.dataset.sym = open ? '⌄' : '⋯';
-    $('keys').classList.toggle('expanded', open);
-    // Expanded, Home, End and Paste join the modifiers so the left block is an even 5 x 2 grid.
-    const fill = [...$('keys').querySelectorAll('button')].filter(b => (b._k && (b._k.key === 'home' || b._k.key === 'end')) || b.dataset.keep === 'paste');
-    const order = b => (b._k && b._k.key === 'home') ? 0 : (b._k && b._k.key === 'end') ? 1 : 2;
-    fill.sort((a, b) => order(a) - order(b));
-    if (open) $('keys-mods').append(...fill); else more.prepend(...fill.filter(b => b.dataset.keep !== 'paste')), more.append(...fill.filter(b => b.dataset.keep === 'paste'));
-    requestAnimationFrame(layout);
-  };
+  const toggle = el('button', '', '⌃');
+  toggle.title = 'More keys';
+  toggle.setAttribute('aria-label', 'More keys');
+  toggle.setAttribute('aria-controls', 'keys-more');
+  toggle.setAttribute('aria-expanded', 'false');
+  const toggleKeys = () => setMoreKeys(more.hidden);
+  toggle.onclick = e => { if (!e.detail) toggleKeys(); };
   let toggleDown = null;
   toggle.onpointerdown = e => { if (e.pointerType !== 'touch') e.preventDefault(); toggleDown = {id: e.pointerId, x: e.clientX, y: e.clientY}; };
   toggle.onpointercancel = () => { toggleDown = null; };
@@ -3711,10 +3930,13 @@ async function doPaste() {
   toggle.dataset.pos = 'toggle'; pad.append(toggle);
   // The modifier keys get their own box so the expanded bar can put them beside the arrow pad.
   const mods = el('div', ''); mods.id = 'keys-mods'; mods.append(...main.querySelectorAll(':scope > button'));
+  const latches = el('div', ''); latches.id = 'keys-latches';
+  latches.append(...mods.querySelectorAll('[data-latch]'));
+  mods.append(latches);
   main.append(mods, pad);
   K.ROW_MORE.forEach(k => make(k, more));
   // Paste opens a dialog, so it acts on a completed tap that ends on it, not on a horizontal swipe.
-  const paste = el('button', '', 'Paste'); paste.dataset.keep = 'paste';
+  const paste = el('button', '', 'Paste'); paste.dataset.paste = '';
   let pasteDown = null;
   paste.onpointerdown = e => { if (e.pointerType !== 'touch') e.preventDefault(); pasteDown = {id: e.pointerId, x: e.clientX, y: e.clientY}; };
   paste.onpointercancel = () => { pasteDown = null; };
@@ -3726,8 +3948,7 @@ async function doPaste() {
     if (tap && on && on.closest('button') === paste) doPaste();
   };
   more.append(paste);
-  // The phone's right-hand group, as in Rex for iOS: the arrow joystick and a key that hides or shows
-  // the keyboard, kept at the row's right end while the rest scrolls; hidden in the other views.
+  // The phone keeps the joystick, extra keys, and keyboard toggle together at the right end.
   const joy = el('button', 'joy'); joy.id = 'joy'; joy.type = 'button';
   joy.setAttribute('aria-label', 'Arrow keys: drag up, down, left or right; hold to repeat');
   joy.append(el('span', 'knob'));
@@ -3746,7 +3967,7 @@ async function doPaste() {
     if (t && t.contains(document.activeElement)) document.activeElement.blur();
     else if (term && canType()) term.focus();
   };
-  const right = el('div', ''); right.id = 'keys-right'; right.append(joy, kbd);
+  const right = el('div', ''); right.id = 'keys-right'; right.append(joy, compose, kbd);
   main.append(right);
 })();
 
@@ -3757,16 +3978,16 @@ async function doPaste() {
 const joy = {id: null, x: 0, y: 0, p: null, timer: 0, iv: 0};
 function joyStop(sendRelease) {
   clearTimeout(joy.timer); clearInterval(joy.iv); joy.timer = 0; joy.iv = 0;
-  if (sendRelease && joy.p && joy.p.fired && canType()) send({t: 'key', key: K.keyObject(joy.p.k.key, joy.p.mods, 'release', '')});
+  if (sendRelease && joy.p && joy.p.fired && canType()) send({t: 'key', key: {...joy.p.chord, action: 'release'}});
   joy.p = null;
 }
 function joyPress(dir) {
   joyStop(true);
-  const p = {k: {key: dir}, fired: false, mods: null, text: ''};
+  const p = {k: {key: dir}, fired: false, chord: null};
   if (!fireKeyPress(p)) return;
   joy.p = p;
   joy.timer = setTimeout(() => {
-    const rep = () => { if (joy.p === p && canType()) send({t: 'key', key: K.keyObject(dir, p.mods, 'repeat', '')}); };
+    const rep = () => { if (joy.p === p && canType()) send({t: 'key', key: {...p.chord, action: 'repeat'}}); };
     rep();
     joy.iv = setInterval(rep, K.joyInterval(dir));
   }, K.JOY_DELAY_MS);
@@ -3795,7 +4016,7 @@ for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) $('joy'
 });
 
 // Per-pointer tracking on #keys: separates taps from horizontal swipes on the collapsed key bar
-// (so swiping across Shift/Alt/Tab to reach ←/→ never fires accidental keys or drops a latched
+// (so swiping across Shift or Tab never fires accidental keys or drops a latched
 // modifier) and supports both tap-to-latch and multi-touch hold-and-tap chords (hold Shift + tap ←).
 const activeKeyPointers = new Map();
 function markHeldChordsUsed() {
@@ -3806,14 +4027,12 @@ function markHeldChordsUsed() {
 function fireKeyPress(p) {
   const k = p.k;
   if (!canType()) { notice(whyNot()); return false; }
-  const held = {shift: state.heldMods.shift > 0, ctrl: state.heldMods.ctrl > 0, alt: state.heldMods.alt > 0};
+  const held = Object.fromEntries(Object.entries(state.heldMods).map(([mod, count]) => [mod, count > 0]));
   const merged = K.mergeKeyMods(k.mods, state.latched, held);
-  const text = k.text && !merged.mods.ctrl && !merged.mods.alt ? k.text : '';
-  p.mods = merged.mods;
-  p.text = text;
+  p.chord = K.syntheticKey(k.key, merged.mods);
   p.fired = true;
   state.lastKeyAt = Date.now();
-  send({t: 'key', key: K.keyObject(k.key, merged.mods, 'press', text)});
+  send({t: 'key', key: p.chord});
   if (merged.usedHeld) markHeldChordsUsed();
   if (merged.usedLatched) clearLatched();
   return true;
@@ -3826,7 +4045,7 @@ function cancelKeyPointer(p, sendRelease) {
     syncLatchButtons();
   }
   if (sendRelease && p.fired && !p.k.latch && canType()) {
-    send({t: 'key', key: K.keyObject(p.k.key, p.mods, 'release', p.text)});
+    send({t: 'key', key: {...p.chord, action: 'release'}});
   }
 }
 // Keep keyboard focus in the terminal on mouse clicks without blocking native touch pan-x scrolling.
@@ -3838,7 +4057,7 @@ $('keys').addEventListener('pointerdown', e => {
   const prev = activeKeyPointers.get(e.pointerId);
   if (prev) { cancelKeyPointer(prev, true); activeKeyPointers.delete(e.pointerId); }
   const k = b._k;
-  const p = {id: e.pointerId, btn: b, k, startX: e.clientX, startY: e.clientY, moved: false, fired: false, holding: false, chordUsed: false, mods: null, text: '', timer: 0, iv: 0};
+  const p = {id: e.pointerId, btn: b, k, startX: e.clientX, startY: e.clientY, moved: false, fired: false, holding: false, chordUsed: false, chord: null, timer: 0, iv: 0};
   if (k.latch) {
     p.holding = true;
     state.heldMods[k.latch] = (state.heldMods[k.latch] || 0) + 1;
@@ -3849,7 +4068,7 @@ $('keys').addEventListener('pointerdown', e => {
       if (p.moved || !activeKeyPointers.has(p.id)) return;
       if (!fireKeyPress(p)) return;
       p.iv = setInterval(() => {
-        if (!p.moved && canType()) send({t: 'key', key: K.keyObject(k.key, p.mods, 'repeat', p.text)});
+        if (!p.moved && canType()) send({t: 'key', key: {...p.chord, action: 'repeat'}});
       }, 70);
     }, 420);
   }
@@ -3886,10 +4105,22 @@ function endKeyPointer(e, canceled) {
   if (tap) {
     e.preventDefault();
     if (fireKeyPress(p)) {
-      send({t: 'key', key: K.keyObject(p.k.key, p.mods, 'release', p.text)});
+      send({t: 'key', key: {...p.chord, action: 'release'}});
     }
   }
 }
+$('keys').addEventListener('click', e => {
+  const b = e.target.closest('button');
+  const k = b?._k;
+  if (e.detail !== 0 || !k || !canType()) return; // Pointer input is already handled on release.
+  if (k.latch) {
+    state.latched[k.latch] = !state.latched[k.latch];
+    syncLatchButtons();
+  } else if (k.key) {
+    const p = {k};
+    if (fireKeyPress(p)) send({t: 'key', key: {...p.chord, action: 'release'}});
+  }
+});
 $('keys').addEventListener('pointerup', e => endKeyPointer(e, false));
 $('keys').addEventListener('pointercancel', e => endKeyPointer(e, true));
 window.addEventListener('pointerup', e => { if (activeKeyPointers.has(e.pointerId)) endKeyPointer(e, false); });
@@ -3897,7 +4128,7 @@ window.addEventListener('pointercancel', e => { if (activeKeyPointers.has(e.poin
 window.addEventListener('blur', () => {
   for (const p of activeKeyPointers.values()) cancelKeyPointer(p, true);
   activeKeyPointers.clear();
-  state.heldMods = {ctrl: 0, alt: 0, shift: 0};
+  state.heldMods = {ctrl: 0, alt: 0, shift: 0, super: 0};
   syncLatchButtons();
 });
 

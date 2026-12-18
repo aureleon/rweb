@@ -226,9 +226,6 @@ button.icon { width: 32px; height: 32px; min-width: 32px; padding: 0; border: 1p
 .attention-row { width: 100%; text-align: left; display: grid; gap: 3px; background: transparent; border-color: transparent; padding: 7px 9px; }
 .attention-row strong, .attention-row span { min-width: 0; overflow-wrap: anywhere; }
 .attention-row span { color: var(--dim); font-size: 12px; }
-#crumb-host, #ph-host { color: var(--dim); font-weight: 450; }
-#ph-host:not(:empty)::after { content: ' / '; white-space: pre; }
-.phone-context { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #setting-host { width: min(55%, 18em); min-width: 0; }
 #list-logo { width: 20px; height: 20px; flex: none; }
 .rail-tools { display: grid; padding: 0 var(--rail-inset) 4px; }
@@ -404,18 +401,24 @@ button.icon { width: 32px; height: 32px; min-width: 32px; padding: 0; border: 1p
 }
 #crumb {
   display: flex;
-  flex-direction: column;
-  justify-content: center;
+  align-items: center;
+  gap: 8px;
   line-height: 1.22;
   min-width: 0;
-  flex: 1 1 auto;
+  flex: 1;
 }
-#crumb-main { display: flex; align-items: center; white-space: nowrap; font-size: clamp(17px, 1.6vw, 22px); line-height: 1.15; letter-spacing: -.035em; font-weight: 600; color: var(--fg); }
-#crumb-main > span { overflow: hidden; text-overflow: ellipsis; }
-#crumb-host { min-width: 0; max-width: 45%; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#crumb-details:has(#crumb-sub:not(:empty), #ports:not(:empty)) #crumb-host { padding-right: 8px; border-right: 1px solid var(--line); }
-#crumb-home { flex: none; }
-#crumb-details { margin-top: 3px; line-height: 1.35; display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.terminal-identity { display: flex; flex-direction: column; min-width: 0; }
+.terminal-title { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.terminal-title-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.terminal-status { display: grid; place-items: center; flex: none; }
+.terminal-status .sdot { margin: 0; }
+.terminal-context { min-width: 0; font-size: 12px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.terminal-host { font-weight: 450; }
+.terminal-host:not(:empty):has(+ :not(:empty))::after { content: ' / '; white-space: pre; }
+#crumb-main { font-size: clamp(17px, 1.6vw, 22px); line-height: 1.15; letter-spacing: -.035em; }
+#crumb-details { margin-top: 3px; line-height: 1.35; display: flex; align-items: baseline; gap: 8px; }
+#crumb-meta { display: flex; align-items: baseline; gap: 8px; min-width: 0; max-width: 50%; padding-inline-start: 8px; border-inline-start: 1px solid var(--line); }
+#crumb-meta:not(:has(> :not(:empty))) { display: none; }
 #menu svg { display: block; margin: auto; }
 #menu .back-icon { display: none; }
 #crumb-sub {
@@ -429,9 +432,9 @@ button.icon { width: 32px; height: 32px; min-width: 32px; padding: 0; border: 1p
 }
 #crumb-sub:empty { display: none; }
 #crumb-sub .bad { color: var(--bad); }
-#crumb-home { border-radius: 4px; display: inline-flex; vertical-align: middle; }
+#crumb-home { flex: none; border-radius: 4px; display: inline-flex; }
 #crumb-home:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-#crumb-logo { display: inline-block; flex: none; width: 18px; height: 18px; margin-right: 7px; vertical-align: -4px; }
+#crumb-logo { width: 18px; height: 18px; }
 /* Hide the duplicate brand icon in the top bar while the docked list shows it. */
 :root:not([data-overlay]) #shell:has(#list.open) #crumb-home { display: none; }
 @media (prefers-reduced-motion: no-preference) {
@@ -590,6 +593,26 @@ button.icon { width: 32px; height: 32px; min-width: 32px; padding: 0; border: 1p
   gap: 4px;
   touch-action: manipulation;
 }
+#keys:has(#key-combos:not([hidden])) { display: flex; }
+#key-combos {
+  align-items: center; display: flex; gap: 4px;
+  padding-block: 2px 4px; border-bottom: 1px solid var(--hairline);
+}
+#keys #key-combos button { flex: 1; width: auto; }
+#keys #key-combos button[aria-pressed="true"],
+#keys #key-compose[aria-expanded="true"] { color: var(--fg); background: var(--selected); border-color: var(--selected-border); }
+#keys #key-combos > button#key-combos-close { display: none; flex: 0 0 44px; margin-inline-start: auto; }
+#keys-latches { display: contents; }
+@media (pointer: fine) {
+  :root:not([data-narrow]) #keys :is(#keys-main, #keys-more) { display: none !important; }
+  :root:not([data-narrow]) #keys #key-combos button { flex: 0 0 52px; }
+  :root:not([data-narrow]) #keys #key-combos > button#key-combos-close { display: block; }
+}
+@media (pointer: coarse) {
+  #keys #key-combos button { height: 44px; }
+}
+:root[data-view="phone"] #keys #key-combos button { height: 44px; }
+:root[data-view="phone"] #keys #key-combos-f6 { display: none; }
 #keys-main, #keys-more { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-start; }
 #keys button {
   flex: none;
@@ -606,6 +629,7 @@ button.icon { width: 32px; height: 32px; min-width: 32px; padding: 0; border: 1p
   -webkit-user-select: none;
   touch-action: manipulation;
 }
+#keys #key-compose { display: grid; place-items: center; }
 #keys button[data-w="wide"] { width: 49px; }
 #keys button[data-tone="primary"] { font-weight: 600; color: var(--accent); background: var(--accent-container); border-color: var(--accent); border-color: color-mix(in srgb, var(--accent) 48%, var(--line-subtle)); }
 #keys button[data-tone="danger"] { font-weight: 600; color: var(--bad); background: var(--bad-banner-bg); border-color: var(--bad-banner-line); }
@@ -676,6 +700,33 @@ button.icon { width: 32px; height: 32px; min-width: 32px; padding: 0; border: 1p
   .pop button:hover:not(:disabled) { background: var(--control-hover); }
   #pop .host-choice[aria-checked=true]:hover { background: var(--selected); }
 }
+#pop.tools-pop {
+  width: 265px; min-width: 0; max-width: calc(100vw - 16px);
+  max-height: min(420px, calc(var(--vh) - var(--bar) - 14px)); gap: 4px; z-index: 41; overflow: visible;
+}
+#pop.tools-pop::before {
+  content: ""; position: absolute; top: -5px; right: 36px; width: 8px; height: 8px;
+  transform: rotate(45deg); background: var(--raised); pointer-events: none;
+  border: solid var(--hairline); border-width: 1px 0 0 1px;
+}
+.tool-tabs {
+  display: flex; flex: none; padding: 3px; gap: 2px;
+  border: 1px solid var(--hairline); border-radius: 8px; background: var(--paper);
+}
+#pop .tool-tabs button {
+  flex: 1; min-width: 0; padding-inline: 4px; text-align: center;
+  color: var(--dim); font-size: 12px; font-weight: 600;
+}
+#pop .tool-tabs button[aria-selected="true"] { color: var(--fg); background: var(--selected); }
+.tool-panel, .tool-shared { display: flex; flex-direction: column; gap: 2px; }
+.tool-panel { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.tool-panel button { flex: none; }
+.tool-shared { flex: none; padding-top: 4px; border-top: 1px solid var(--line-subtle); }
+.tool-empty { margin: 8px 10px; font-size: 12px; }
+@media (pointer: coarse) {
+  #pop.tools-pop button { min-height: 44px; }
+}
+:root[data-view="phone"] #pop.tools-pop button { min-height: 44px; }
 #pop.pane-pop { z-index: 41; } /* Keep menu rows tappable over a terminal notice. */
 #pop.pane-pop button { min-height: 44px; }
 .pane-pop .pane-choice { display: flex; align-items: center; gap: 6px; }
@@ -1076,8 +1127,6 @@ button.prow:active:not(:disabled) { background: var(--control-active); }
 :root[data-view="phone"] #bar { height: 52px; padding: 0 8px; gap: 6px; border-bottom: 1px solid var(--hairline); background: var(--paper); }
 :root[data-view="phone"] #crumb, :root[data-view="phone"] #dot, :root[data-view="phone"] #ports,
 :root[data-view="phone"] #tabsel, :root[data-view="phone"] #tabrow { display: none !important; }
-#ph-status { display: grid; place-items: center; flex: none; }
-#ph-status .sdot { margin: 0; }
 :root[data-view="phone"] #menu {
   width: 44px; height: 44px; min-width: 44px; border-radius: 10px; border: 0;
   background: transparent; color: var(--label-fg); box-shadow: none;
@@ -1110,10 +1159,7 @@ button.prow:active:not(:disabled) { background: var(--control-active); }
   display: flex; align-items: center; flex: 1; min-width: 0;
   min-height: 44px;
 }
-#ph-text { display: flex; flex-direction: column; min-width: 0; }
-.phone-pane-title { display: flex; align-items: center; gap: 6px; min-width: 0; }
-#ph-tab { min-width: 0; font-size: 16px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#ph-ses { font-size: 12px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#ph-title .terminal-title { font-size: 16px; }
 :root[data-view="phone"] #view { background: var(--term-bg); }
 :root[data-view="phone"] #pane { margin: 0; padding: 0; border: 0; border-radius: 0; box-shadow: none; }
 #switcher .fab {
@@ -1170,14 +1216,9 @@ button.prow:active:not(:disabled) { background: var(--control-active); }
 #joy, #kbd-key { display: none; }
 #keys-right { display: contents; }
 :root[data-view="phone"] #keys { background: var(--term-bg); border-top: 0; padding: 4px 8px 6px; }
-:root[data-view="phone"] #keys:not(.expanded) #keys-pad [data-pos="up"],
-:root[data-view="phone"] #keys:not(.expanded) #keys-pad [data-pos="down"],
-:root[data-view="phone"] #keys:not(.expanded) #keys-pad [data-pos="left"],
-:root[data-view="phone"] #keys:not(.expanded) #keys-pad [data-pos="right"] { display: none; }
 :root[data-view="phone"] #keys button {
   height: 38px; border: 0; border-radius: 10px; background: var(--fab); box-shadow: 0 1px 0 var(--shadow-sm);
 }
-:root[data-view="phone"] #keys:not(.expanded) [data-pos="toggle"] { background: var(--fab); box-shadow: -8px 0 8px var(--term-bg); }
 :root[data-view="phone"] #joy {
   display: grid; place-items: center; flex: none; position: relative;
   width: 44px !important; height: 38px; padding: 0; border-radius: 19px !important; touch-action: none;
@@ -1186,26 +1227,79 @@ button.prow:active:not(:disabled) { background: var(--control-active); }
    outrank `#keys:not(.expanded) #keys-main button`) Android Chrome takes a sideways drag as a scroll of
    the row and cancels the pointer, so left and right never fire (emulator, 2026-12-05). */
 :root[data-view="phone"] #keys #keys-main #joy { touch-action: none; }
-/* Rex for iOS's groups (the owner's screenshot, 2026-12-05): capsules of keys with no gaps, symbols for
-   the modifiers and Tab, and the joystick with the keyboard key held at the right while the rest scrolls. */
-:root[data-view="phone"] #keys:not(.expanded) #keys-main { gap: 0; align-items: center; }
-:root[data-view="phone"] #keys:not(.expanded) #keys-main button { order: var(--po, 15); border-radius: 0; box-shadow: none; }
-:root[data-view="phone"] #keys:not(.expanded) #keys-main button[data-po="1"],
-:root[data-view="phone"] #keys:not(.expanded) #keys-main button[data-po="10"] { border-radius: 19px 0 0 19px; padding-left: 8px; }
-:root[data-view="phone"] #keys:not(.expanded) #keys-main button[data-po="10"] { margin-left: 8px; }
-:root[data-view="phone"] #keys:not(.expanded) #keys-main button[data-po="10"][data-w="wide"] { width: 56px; }
-:root[data-view="phone"] #keys:not(.expanded) #keys-main button[data-po="2"],
-:root[data-view="phone"] #keys:not(.expanded) [data-pos="toggle"] { border-radius: 0 19px 19px 0; padding-right: 8px; }
-:root[data-view="phone"] #keys:not(.expanded) [data-pos="toggle"] { box-shadow: none; margin-right: 8px; }
-:root[data-view="phone"] #keys:not(.expanded) button[data-sym] { font-size: 0; }
-:root[data-view="phone"] #keys:not(.expanded) button[data-sym]::after { content: attr(data-sym); content: attr(data-sym) / ""; font: 19px -apple-system, system-ui, sans-serif; }
+:root[data-view="phone"] #keys-main :is([data-po="2"], [data-pos="toggle"]),
+:root[data-view="phone"] #keys.expanded #keys-main [data-enter],
+:root[data-view="phone"] #keys:not(.expanded) #keys-pad,
+:root[data-view="phone"] #keys:not(.expanded) #keys-mods [data-tab] { display: none; }
+:root[data-view="phone"] #keys:not(.expanded) #keys-main { gap: 8px; align-items: center; }
+:root[data-view="phone"] #keys:not(.expanded) #keys-mods {
+  display: flex; flex: none; background: var(--fab); border-radius: 19px;
+}
+:root[data-view="phone"] #keys:not(.expanded) #keys-mods button {
+  order: var(--po, 15); border-radius: 0; background: transparent; box-shadow: none;
+}
+:root[data-view="phone"] #keys:not(.expanded) #keys-mods [data-po="1"] { border-radius: 19px 0 0 19px; }
+:root[data-view="phone"] #keys:not(.expanded) #keys-mods [data-latch="ctrl"] { order: 10; }
+:root[data-view="phone"] #keys:not(.expanded) #keys-mods [data-latch="alt"] { order: 11; }
+/* Leave room for the three 44px controls on the right, the capsule gap, and outer padding. */
+:root[data-view="phone"] #keys:not(.expanded) #keys-mods button {
+  width: min(44px, calc((100cqw - 156px) / 5));
+}
+:root[data-view="phone"] #keys:not(.expanded) #keys-mods [data-enter] { color: var(--fg); border-radius: 0 19px 19px 0; }
+:root[data-view="phone"] #keys:not(.expanded) #keys-mods [data-enter]::after {
+  position: relative; top: 1px;
+}
+#key-combos button[data-sym],
+:root[data-view="phone"] #keys:not(.expanded) #keys-main button[data-sym] { font-size: 0; }
+#key-combos button[data-sym]::after,
+:root[data-view="phone"] #keys:not(.expanded) #keys-main button[data-sym]::after {
+  content: attr(data-sym); content: attr(data-sym) / ""; font: 19px -apple-system, system-ui, sans-serif;
+}
 :root[data-view="phone"] #keys:not(.expanded) #keys-right {
   display: flex; order: 30; position: sticky; right: 0; margin-left: auto; flex: none;
   background: var(--fab); border-radius: 19px; box-shadow: -8px 0 8px var(--term-bg);
 }
 :root[data-view="phone"] #keys:not(.expanded) #keys-right button { order: 0; background: transparent; }
 :root[data-view="phone"] #keys:not(.expanded) #kbd-key { display: grid; place-items: center; color: var(--fg); }
+:root[data-view="phone"] #keys #keys-mods [data-latch][aria-pressed="true"] {
+  color: var(--fg); background: var(--selected); box-shadow: inset 0 0 0 1px var(--selected-border);
+}
 :root[data-view="phone"] #keys.expanded #keys-right { display: none; }
+:root[data-view="phone"] #keys.expanded #keys-more { display: none !important; }
+:root[data-view="phone"] #keys.expanded #keys-main {
+  --arrow-width: clamp(36px, 10.5cqw, 44px);
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+:root[data-view="phone"] #keys.expanded #keys-pad {
+  grid-template-columns: repeat(3, var(--arrow-width)); grid-template-rows: repeat(2, 38px);
+}
+:root[data-view="phone"] #keys.expanded #keys-pad button { width: 100%; }
+#keys-tray-edge { display: flex; align-items: center; gap: 12px; margin-block-end: 1px; }
+#keys-tray-edge::before, #keys-tray-edge::after {
+  content: ""; flex: 1; height: 1px; background: var(--hairline);
+}
+#keys #keys-tray-edge button {
+  width: auto; min-width: 116px; height: 36px; padding-inline: 8px;
+  border-radius: 8px; background: transparent; box-shadow: none;
+  color: var(--label-fg); font: 550 12px var(--ui-font);
+}
+#keys #keys-tray-edge button:active { color: var(--fg); background: var(--control-active); }
+:root[data-view="phone"] #keys.expanded #keys-mods { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+:root[data-view="phone"] #keys.expanded #keys-mods button { font-size: clamp(10px, 3cqw, 12px); }
+:root[data-view="phone"] #keys.expanded #keys-mods [data-po="1"] { grid-area: 1 / 1; }
+:root[data-view="phone"] #keys.expanded #keys-mods [data-tab] { grid-area: 1 / 2; }
+:root[data-view="phone"] #keys.expanded #keys-mods [data-latch="shift"] { grid-area: 1 / 3; }
+:root[data-view="phone"] #keys.expanded #keys-mods [data-home] { grid-area: 1 / 4; }
+:root[data-view="phone"] #keys.expanded #keys-mods [data-page="page_up"] { grid-area: 1 / 5; }
+:root[data-view="phone"] #keys.expanded #keys-mods [data-latch="ctrl"] { grid-area: 2 / 1; }
+:root[data-view="phone"] #keys.expanded #keys-mods [data-latch="alt"] { grid-area: 2 / 2; }
+:root[data-view="phone"] #keys.expanded #keys-mods [data-latch="super"] { grid-area: 2 / 3; }
+:root[data-view="phone"] #keys.expanded #keys-mods [data-end] { grid-area: 2 / 4; }
+:root[data-view="phone"] #keys.expanded #keys-mods [data-page="page_down"] { grid-area: 2 / 5; }
+:root[data-view="phone"] #keys.expanded #keys-mods button[data-sym] { font-size: 0; }
+:root[data-view="phone"] #keys.expanded #keys-mods button[data-sym]::after {
+  content: attr(data-sym) / ""; font: 17px -apple-system, system-ui, sans-serif;
+}
 #joy::before { content: ""; position: absolute; inset: 6px 9px; border-radius: 50%; border: 1px solid var(--line); }
 #joy .knob { width: 16px; height: 16px; border-radius: 50%; background: var(--dim); transition: transform .08s; pointer-events: none; }
 #joy.active .knob { background: var(--accent); transition: none; }

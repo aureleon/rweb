@@ -22,10 +22,18 @@ class HeaderTest(layout_test.WorkspaceFixture):
         self.loc('#tree').get_by_role('button', name=pane, exact=True).click()
         self.page.set_viewport_size({'width': width, 'height': 800})
         self.sockets[0].send(json.dumps({'t': 'info', 'session': 's1', 'block': 'b1',
+                                         'state': 'working', 'status_msg': 'Compiling', 'progress': 25,
                                          'program': pane, 'pwd': '/work/src',
                                          'ports': list(range(8000, 8100))}))
         expect(self.loc('#crumb-session')).to_have_text(session)
-        expect(self.loc('#bar')).not_to_contain_text(pane)
+        expect(self.loc('#crumb-pane')).to_have_text(pane)
+        expect(self.loc('#crumb-details .terminal-context')).to_have_attribute('title', f'rweb / {session}')
+        expect(self.loc('#crumb-sub')).to_contain_text('Compiling 25% · /work/src')
+        expect(self.loc('#crumb-sub .sdot')).to_have_count(0)
+        self.sockets[0].send(json.dumps({'t': 'attention', 'items': [], 'pending': True}))
+        expect(self.loc('#crumb-status')).to_have_accessible_name('Working')
+        self.sockets[0].send(json.dumps({'t': 'attention', 'items': [], 'statuses': []}))
+        expect(self.loc('#crumb-status')).to_be_hidden()
         expect(self.loc('#tabs [aria-current=true]')).to_have_accessible_name(pane)
         ports = self.loc('#ports')
         expect(ports).to_contain_text(':8099')
@@ -35,7 +43,7 @@ class HeaderTest(layout_test.WorkspaceFixture):
         self.page.wait_for_function("document.getElementById('ports').scrollLeft > 0")
         expect(self.loc('#more')).to_have_text('Tools')
         expect(self.loc('#tab-menu')).to_have_text('Manage pane')
-        for selector in ['#crumb-session', '#more', '#tab-menu', '#tabs [aria-current=true]']:
+        for selector in ['#crumb-main', '#crumb-details .terminal-context', '#more', '#tab-menu', '#tabs [aria-current=true]']:
             box = self.loc(selector).bounding_box()
             self.assertGreaterEqual(box['x'], 0, selector)
             self.assertGreater(box['width'], 30, selector)
@@ -58,6 +66,25 @@ class HeaderTest(layout_test.WorkspaceFixture):
 
     def test_docked_tablet(self):
         self.check_header('tablet', 740)
+
+    def test_wide_terminal_header_uses_the_active_pane_status(self):
+        self.start('desktop', 1280, 800)
+        self.loc('#tree').get_by_role('button', name='Watcher', exact=True).click()
+        expect(self.loc('#crumb-pane')).to_have_text('Watcher')
+        status = self.loc('#crumb-pane + #crumb-status')
+        expect(status).to_have_accessible_name('Working')
+        expect(self.loc('#dot')).to_be_hidden()
+        name_box, status_box = self.loc('#crumb-pane').bounding_box(), status.bounding_box()
+        self.assertAlmostEqual(status_box['x'] - name_box['x'] - name_box['width'], 6, delta=1)
+        self.assertAlmostEqual(status_box['y'] + status_box['height'] / 2,
+                               name_box['y'] + name_box['height'] / 2, delta=1)
+        self.loc('#tabs').get_by_role('button', name='Build', exact=True).click()
+        expect(self.loc('#crumb-pane')).to_have_text('Build')
+        expect(status).to_have_accessible_name('Passed')
+        self.sockets[0].send(json.dumps({'t': 'rex', 'up': False}))
+        expect(status).to_be_hidden()
+        expect(self.loc('#dot')).to_be_visible()
+        expect(self.loc('#banner')).to_contain_text('Rex is not reachable')
 
 
 if __name__ == '__main__':

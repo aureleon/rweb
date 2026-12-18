@@ -209,7 +209,8 @@ class LayoutTest(WorkspaceFixture):
         expect(dialog).to_be_hidden()
         self.shot('desktop-light')
         self.loc('#more').click()
-        self.page.get_by_role('menuitem', name=re.compile('Reset terminal')).click()
+        self.page.get_by_role('tab', name='Terminal').click()
+        self.page.get_by_role('button', name=re.compile('Reset terminal')).click()
         expect(self.loc('#dlg')).to_have_accessible_name('Reset the terminal?')
         self.loc('#dlg-cancel').click()
         expect(self.loc('#dlg')).to_be_hidden()
@@ -300,6 +301,186 @@ class LayoutTest(WorkspaceFixture):
         self.page.go_forward()
         expect(self.loc('html')).to_have_attribute('data-screen', 'term')
 
+    def test_phone_tools_tabs_keep_shared_actions_visible(self):
+        self.start('phone', 320, 568)
+        self.loc('#tree').get_by_role('button', name='Build', exact=True).tap()
+        expect(self.loc('#term')).to_contain_text('All tests passed')
+        tools = self.loc('#more')
+        panel = self.loc('#pop')
+        tools.tap()
+        expect(panel).to_be_visible()
+        expect(panel.get_by_role('tab', name='Clipboard')).to_have_attribute('aria-selected', 'true')
+        expect(self.loc('#pop-copy')).to_be_visible()
+        opener, popup = tools.bounding_box(), panel.bounding_box()
+        self.assertAlmostEqual(popup['y'] - (opener['y'] + opener['height']), 6, delta=1)
+        self.assertGreaterEqual(popup['x'], 0)
+        self.assertLessEqual(popup['x'] + popup['width'], 320)
+        for name in ('Files', 'Terminal', 'Clipboard'):
+            tab = panel.get_by_role('tab', name=name)
+            tab.tap()
+            expect(tab).to_have_attribute('aria-selected', 'true')
+            expect(panel.get_by_role('tabpanel')).to_have_accessible_name(name)
+            expect(self.loc('#pop-find')).to_be_in_viewport()
+            expect(self.loc('#pop-settings')).to_be_in_viewport()
+            self.assertGreaterEqual(tab.bounding_box()['height'], 44)
+
+        panel.get_by_role('tab', name='Terminal').tap()
+        self.assertLessEqual(panel.bounding_box()['height'], 420)
+        actions = panel.get_by_role('tabpanel', name='Terminal')
+        expect(actions.get_by_role('button', name='New tab')).to_be_visible()
+        for label in ('Rename pane…', 'Rename session…', 'Close session…'):
+            expect(actions.get_by_role('button', name=label)).to_have_count(0)
+        expect(self.loc('#pop-find')).to_be_in_viewport()
+        expect(self.loc('#pop-settings')).to_be_in_viewport()
+        self.loc('#term').tap(position={'x': 20, 'y': 70})
+        expect(panel).to_be_hidden()
+
+        picker = self.loc('#pane-picker')
+        picker.tap()
+        expect(panel).to_have_role('menu')
+        expect(panel.get_by_role('menuitemradio', name='Build')).to_be_visible()
+        panel.get_by_role('menuitem', name='Manage pane…').tap()
+        expect(panel.get_by_role('menuitem', name='Rename pane…')).to_be_visible()
+        panel.get_by_role('menuitem', name='Move pane…').tap()
+        expect(panel.get_by_role('menuitem', name='Swap with Editor')).to_be_visible()
+        panel.get_by_role('menuitem', name='Back to pane actions').tap()
+        panel.get_by_role('menuitem', name='Back to panes').tap()
+        expect(panel.get_by_role('menuitem', name='Split right')).to_be_visible()
+        self.page.keyboard.press('Escape')
+        expect(picker).to_be_focused()
+        expect(tools).to_have_attribute('aria-haspopup', 'dialog')
+
+    def test_phone_combines_keys_from_the_os_keyboard(self):
+        self.start('phone', 320, 568)
+        self.loc('#tree').get_by_role('button', name='Build', exact=True).tap()
+        expect(self.loc('#term')).to_contain_text('All tests passed')
+        trigger = self.page.get_by_role('button', name='Key combinations', exact=True, include_hidden=True)
+        field, main = self.loc('#term textarea'), self.loc('#keys-main')
+        esc = main.get_by_role('button', name='Esc', exact=True)
+        enter = main.get_by_role('button', name='Enter', exact=True)
+        tab = main.get_by_role('button', name='Tab', exact=True)
+        shift = main.get_by_role('button', name='Shift', exact=True)
+        control = main.get_by_role('button', name='Control', exact=True)
+        option = main.get_by_role('button', name='Option (Alt)', exact=True)
+        joy = self.loc('#joy')
+        hide = self.page.get_by_role('button', name='Hide extra keys', exact=True)
+        tray, combos = self.loc('#keys-more'), self.loc('#key-combos')
+        expect(trigger.locator('svg')).to_be_visible()
+        expect(trigger).to_have_attribute('aria-controls', 'keys-main')
+
+        def check_buttons(buttons):
+            for button in buttons:
+                self.assertTrue(button.evaluate('''key => {
+                    const r = key.getBoundingClientRect();
+                    return r.left >= 0 && r.right <= innerWidth && key.scrollWidth <= key.clientWidth
+                        && key.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+                }'''), button)
+
+        def assert_pair(key, mods='', text='', codepoint=0):
+            self.page.evaluate('() => new Promise(requestAnimationFrame)')
+            self.assertEqual(self.input_frames(), [
+                {'t': 'key', 'key': {'key': key, 'mods': mods, 'text': text, 'consumed_mods': '',
+                                    'unshifted_codepoint': codepoint, 'composing': False, 'action': action}}
+                for action in ('press', 'release')
+            ])
+            self.main_sent.clear()
+
+        for width in (320, 375, 376, 390, 444):
+            self.page.set_viewport_size({'width': width, 'height': 568})
+            buttons = [esc, control, option, shift, enter, joy, trigger, self.loc('#kbd-key')]
+            expect(main.get_by_role('button')).to_have_count(len(buttons))
+            check_buttons(buttons)
+            x = [button.bounding_box()['x'] for button in buttons]
+            self.assertEqual(x, sorted(x))
+        self.page.set_viewport_size({'width': 320, 'height': 568})
+        field.focus()
+        self.main_sent.clear()
+        expect(tab).to_have_count(0)
+        expect(enter).to_have_css('font-size', '0px')
+        expect(enter).to_have_css('color', shift.evaluate('key => getComputedStyle(key).color'))
+        self.assertIn('↵', enter.evaluate("key => getComputedStyle(key, '::after').content"))
+        enter.tap()
+        assert_pair('enter')
+        for button in (control, option):
+            button.tap()
+            expect(button).to_have_attribute('aria-pressed', 'true')
+        expect(field).to_be_focused()
+        self.page.keyboard.insert_text('j')
+        assert_pair('key_j', 'ctrl+alt', 'j', 106)
+        expect(main.locator('[aria-pressed=true]')).to_have_count(0)
+
+        trigger.tap()
+        expect(trigger).to_have_attribute('aria-expanded', 'true')
+        expect(field).to_be_focused()
+        expect(hide).to_be_visible()
+        expect(tray).to_be_hidden()
+        expect(combos).to_be_hidden()
+        expect(trigger).to_be_hidden()
+        for label in ('Paste', 'More keys', 'Ctrl+C', 'Enter'):
+            expect(main.get_by_role('button', name=label, exact=True)).to_have_count(0)
+
+        home = main.get_by_role('button', name='Home', exact=True)
+        end = main.get_by_role('button', name='End', exact=True)
+        pg_up = main.get_by_role('button', name='PgUp', exact=True)
+        pg_down = main.get_by_role('button', name='PgDn', exact=True)
+        meta = main.get_by_role('button', name='Meta (Command)', exact=True)
+        for button, row_number, column in (
+            (esc, '1', '1'), (tab, '1', '2'), (shift, '1', '3'), (home, '1', '4'), (pg_up, '1', '5'),
+            (control, '2', '1'), (option, '2', '2'), (meta, '2', '3'), (end, '2', '4'), (pg_down, '2', '5'),
+        ):
+            expect(button).to_have_css('grid-row-start', row_number)
+            expect(button).to_have_css('grid-column-start', column)
+        for button, glyph in ((tab, '⇥'), (shift, '⇧'), (control, '⌃'), (option, '⌥'), (meta, '⌘')):
+            expect(button).to_have_css('font-size', '0px')
+            self.assertIn(glyph, button.evaluate("key => getComputedStyle(key, '::after').content"))
+
+        for width in (320, 390, 444):
+            self.page.set_viewport_size({'width': width, 'height': 568})
+            expect(main.get_by_role('button')).to_have_count(14)
+            check_buttons([hide, *main.get_by_role('button').all()])
+            edge, keys = hide.bounding_box(), main.bounding_box()
+            self.assertLessEqual(edge['y'] + edge['height'], keys['y'])
+
+        for button, key in ((esc, 'escape'), (tab, 'tab'), (home, 'home'), (end, 'end'), (pg_up, 'page_up'), (pg_down, 'page_down')):
+            button.tap()
+            assert_pair(key)
+        upper = main.get_by_role('button', name='Up', exact=True)
+        shift.tap()
+        upper.tap()
+        assert_pair('arrow_up', 'shift')
+        expect(field).to_be_focused()
+
+        for button in (control, option):
+            button.tap()
+            expect(button).to_have_attribute('aria-pressed', 'true')
+        self.page.keyboard.insert_text('j')
+        assert_pair('key_j', 'ctrl+alt', 'j', 106)
+        expect(main.locator('[aria-pressed=true]')).to_have_count(0)
+        meta.tap()
+        self.page.keyboard.insert_text('j')
+        assert_pair('key_j', 'super', '', 106)
+
+        control.tap()
+        hide.tap()
+        expect(field).to_be_focused()
+        expect(hide).to_have_count(0)
+        expect(trigger).to_have_attribute('aria-expanded', 'false')
+        self.assertLess(joy.bounding_box()['x'], trigger.bounding_box()['x'])
+        expect(main.locator('[data-latch=ctrl]')).to_have_attribute('aria-pressed', 'false')
+
+        trigger.press('Enter')
+        expect(hide).to_be_focused()
+        hide.press('Enter')
+        expect(trigger).to_be_focused()
+        expect(trigger).to_have_attribute('aria-expanded', 'false')
+
+        trigger.tap()
+        control.tap()
+        self.sockets[0].send(json.dumps({'t': 'mode', 'rex_up': True, 'observe': True}))
+        expect(hide).to_have_count(0)
+        expect(trigger).to_be_disabled()
+        self.assertEqual(self.input_frames(), [])
+
     def test_phone_picker_splits_and_opens_third_pane(self):
         self.enterContext(patch.dict(OUTPUT, b5=b'New shell ready\r\n'))
         self.start('phone', 390, 844)
@@ -358,6 +539,7 @@ class LayoutTest(WorkspaceFixture):
         picker.tap()
         expect(menu.get_by_role('menuitem', name='Split right', exact=True)).to_be_disabled()
         expect(menu.get_by_role('menuitem', name='Split below', exact=True)).to_be_disabled()
+        expect(menu.get_by_role('menuitem', name='Manage pane…')).to_be_disabled()
         menu.get_by_role('menuitemradio', name='Watcher', exact=True).tap()
         expect(self.loc('#term')).to_contain_text('Watching source files')
         expect(self.loc('#term textarea')).not_to_be_focused()
@@ -402,9 +584,9 @@ class LayoutTest(WorkspaceFixture):
         self.native_paste(ta, 'locked event')
         self.assertEqual(self.input_frames(), [])
         self.loc('#more').click()
-        for letter in ('W', 'U'):
-            expect(self.page.get_by_role('menuitem', name='Send Ctrl+' + letter, exact=True)).to_be_disabled()
         expect(self.loc('#pop-paste')).to_be_disabled()
+        self.page.get_by_role('tab', name='Terminal').click()
+        expect(self.page.get_by_role('button', name='Key combinations', exact=True)).to_be_disabled()
         self.loc('#pop-settings').click()
         expect(self.loc('#pop-ro')).to_be_disabled()
         self.assertFalse({'key', 'text', 'paste', 'focus_block', 'observe'} & {m['t'] for m in self.sent})
@@ -528,10 +710,17 @@ class LayoutTest(WorkspaceFixture):
             with self.subTest(ctrl=letter):
                 self.chord(ta, letter, ctrlKey=True)
                 self.assert_ctrl_pair(letter, letter)
+        self.loc('#more').click()
+        self.page.get_by_role('tab', name='Terminal').click()
+        self.page.get_by_role('button', name='Key combinations', exact=True).click()
+        ctrl = self.loc('#key-combos [data-latch=ctrl]')
         for letter in ('w', 'u'):
-            self.loc('#more').click()
-            self.page.get_by_role('menuitem', name='Send Ctrl+' + letter.upper(), exact=True).click()
-            self.assert_ctrl_pair(letter, '')
+            ctrl.press('Enter')
+            expect(ctrl).to_have_attribute('aria-pressed', 'true')
+            ta.focus()
+            self.chord(ta, letter)
+            self.assert_ctrl_pair(letter, letter)
+            expect(ctrl).to_have_attribute('aria-pressed', 'false')
 
         ta.focus()
         for mods in ({'metaKey': True}, {'ctrlKey': True}, {'ctrlKey': True, 'shiftKey': True}):
