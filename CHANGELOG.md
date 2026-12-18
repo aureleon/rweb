@@ -7,7 +7,7 @@ the Rex API revisions it speaks.
 ## Unreleased
 
 - Search by session, window, or pane. Drag a tab onto a pane edge to split it. Each browser tab restores its own terminal.
-- Terminal tools adds retained-output search and clipboard controls. F6 switches between the terminal and its tools.
+- Terminal tools adds retained-output search and clipboard controls. F6 switches between the terminal and its tools, and Wheel speed adjusts scrollback.
 
 ## 0.6.0 (2026-12-07)
 

@@ -8,7 +8,7 @@
 // - Soft-keyboard text, composition and Backspace on touch screens are wterm's own business
 //   (it keeps a placeholder in its input box so Backspace works). Only physical keys are taken
 //   over by the page, to be sent to Rex as key events.
-window.makeWtermTerminal = async function (host, {fontSize}) {
+window.makeWtermTerminal = async function (host, {fontSize, wheelSensitivity}) {
   const {WTerm, GhosttyCore} = window.RwebWterm;
   const core = await GhosttyCore.load({wasmPath: 'vendor/ghostty-vt.wasm'});
   // No auto-sizing: the grid is Rex's, and changes only when Rex says so.
@@ -73,6 +73,29 @@ window.makeWtermTerminal = async function (host, {fontSize}) {
   const setFont = px => { applied = px; host.style.setProperty('--term-font-size', px + 'px'); host.style.setProperty('--term-row-height', Math.round(px * 1.2) + 'px'); try { wt._measureCharSize && wt._measureCharSize(); } catch {} };
   setFont(fontSize);
   const cell = () => { try { return wt._measureCharSize(); } catch { return null; } };
+
+  if (wheelSensitivity) {
+    let lastTop, remainder = 0;
+    // wterm handles program mouse reports first. Scale only the unclaimed native history scroll.
+    // A synthetic wheel has no browser default action and cannot scroll this viewport.
+    host.addEventListener('wheel', ev => {
+      if (!ev.isTrusted || !ev.cancelable || ev.defaultPrevented ||
+          ev.ctrlKey || ev.altKey || ev.metaKey || ev.shiftKey) return;
+      const mode = ev.deltaMode;
+      if (!ev.deltaY || Math.abs(ev.deltaX) > Math.abs(ev.deltaY)) return;
+      const factor = wheelSensitivity(), limit = host.scrollHeight - host.clientHeight;
+      if (factor === 1 || limit <= 0 || !wt.bridge || wt.bridge.usingAltScreen()) return;
+      const unit = mode === WheelEvent.DOM_DELTA_LINE ? cell()?.rowHeight || 16
+        : mode === WheelEvent.DOM_DELTA_PAGE ? host.clientHeight : 1;
+      const top = host.scrollTop;
+      const target = Math.max(0, Math.min(limit, top + ev.deltaY * unit * factor + (top === lastTop ? remainder : 0)));
+      ev.preventDefault();
+      host.scrollTop = target;
+      lastTop = host.scrollTop;
+      // Some browsers round scrollTop to whole pixels. Carry the difference to the next tick.
+      remainder = target - lastTop;
+    }, {passive: false});
+  }
 
   const theme = {base: null, cur: null};
   const term = {

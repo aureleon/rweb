@@ -9,6 +9,9 @@ const LS = {
   get(k, d) { try { const v = localStorage.getItem('rweb.' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
   set(k, v) { try { localStorage.setItem('rweb.' + k, JSON.stringify(v)); } catch {} },
 };
+// Wheel scroll speed for local history (Settings → Terminal → Wheel speed).
+const WHEEL_SPEEDS = {slow: 0.4, normal: 0.8, fast: 1.5};
+const savedWheelSpeed = LS.get('wheelSpeed', 'slow');
 // Input diagnostics: asked for with ?dbg=1, and on only once the bridge's `mode` message says it
 // was started to log them (see `setDebug`).
 const dbgAsked = new URLSearchParams(location.search).get('dbg') === '1';
@@ -32,6 +35,7 @@ const state = {
   latched: {ctrl: false, alt: false, shift: false},
   heldMods: {ctrl: 0, alt: 0, shift: 0},  // multi-touch modifier holds on #keys
   fontSize: K.clampFont(LS.get('fontSize', K.FONT_DEFAULT)),
+  wheelSpeed: typeof savedWheelSpeed === 'string' && Object.hasOwn(WHEEL_SPEEDS, savedWheelSpeed) ? savedWheelSpeed : 'slow',
   exited: null, tried: false,             // tried: the remembered terminal has been looked for
   restore: null,                          // {attempt, timer}: `current` is being restored (see `openRetry`)
   alerts: new Map(),                      // alertKey(session, block) -> {session, block, kind, detail, title, body, at}
@@ -69,7 +73,10 @@ if (kind === 'wterm') {
   try {
     const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'vendor/wterm.css'; document.head.append(l);
     await loadScript('vendor/wterm.js'); await loadScript('wterm-shim.js');
-    term = await window.makeWtermTerminal($('term'), {fontSize: state.fontSize});
+    term = await window.makeWtermTerminal($('term'), {
+      fontSize: state.fontSize,
+      wheelSensitivity: () => termKind === 'wterm' ? WHEEL_SPEEDS[state.wheelSpeed] : 1,
+    });
     // wterm sends every paste it sees (a paste event, or a paste arriving as an input event) through
     // its `sendPaste`, which would type it. The page takes those over (see "pastes" below); without
     // the hook, wterm is not used.
@@ -131,6 +138,14 @@ if (!term) {
   fitAddon = new FitAddon.FitAddon();
   term.loadAddon(fitAddon);
   term.open($('term'));
+  // xterm also uses this option for wheel input sent to programs. Set it before the original
+  // event reaches xterm's viewport, and use normal sensitivity for program input and modifiers.
+  $('term').addEventListener('wheel', ev => {
+    const buffer = term.buffer.active;
+    const history = ev.isTrusted && !ev.ctrlKey && !ev.altKey && !ev.metaKey && !ev.shiftKey &&
+      buffer.type === 'normal' && buffer.baseY > 0 && term.modes.mouseTrackingMode === 'none';
+    term.options.scrollSensitivity = history ? WHEEL_SPEEDS[state.wheelSpeed] : 1;
+  }, {capture: true, passive: true});
   // Rex's own terminal answers programs' queries; this one must not, or the reply would be typed.
   for (const id of [{final:'c'},{prefix:'>',final:'c'},{prefix:'=',final:'c'},{final:'n'},{prefix:'?',final:'n'},
     {intermediates:'$',final:'p'},{prefix:'?',intermediates:'$',final:'p'},{prefix:'>',final:'q'},{final:'t'},{prefix:'?',final:'u'}])
@@ -2650,6 +2665,10 @@ function buildSettings(root) {
   }, 'pop-notify');
 
   const terminal = section('Terminal');
+  choice(terminal, 'Wheel speed', 'pop-wheel', ['slow', 'normal', 'fast'],
+    {slow: 'Slow (default)', normal: 'Normal', fast: 'Fast'}, state.wheelSpeed, value => {
+    state.wheelSpeed = value; LS.set('wheelSpeed', value);
+  });
   button(terminal, 'View only', () => send({t: 'observe', on: !state.observe}), 'pop-ro');
   if (termKind === 'wterm') toggle(terminal, 'Fit Rex to this screen', autoFitOn, () => {
     LS.set('autofit', !autoFitOn()); lastFit = ''; layout();
