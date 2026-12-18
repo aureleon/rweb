@@ -52,10 +52,10 @@
   <div id="workspace">
     <header id="bar">
       <button id="menu" class="icon" aria-label="Sessions and terminals" aria-controls="list" aria-expanded="true"><svg class="sidebar-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg><svg class="back-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m14 5-7 7 7 7"/></svg></button>
-      <div id="ph-title" role="heading" aria-level="2" tabindex="-1"><span id="ph-text"><span id="ph-tab"></span><span class="phone-context"><span id="ph-host"></span><span id="ph-ses"></span></span></span></div>
+      <div id="ph-title" role="heading" aria-level="2" tabindex="-1"><span id="ph-text"><span class="phone-pane-title"><span id="ph-tab"></span><span id="ph-status" role="img" hidden></span></span><span class="phone-context"><span id="ph-host"></span><span id="ph-ses"></span></span></span></div>
       <div id="crumb" aria-live="polite"><div id="crumb-main"><a id="crumb-home" href="https://github.com/lexlapax/rweb" target="_blank" rel="noopener noreferrer" title="About rweb (opens its page on GitHub)" aria-label="About rweb (opens its page on GitHub)"><img id="crumb-logo" src="icons/favicon.svg" alt="" width="20" height="20"></a><span id="crumb-session"></span></div><div id="crumb-details"><span id="crumb-host"></span><span id="crumb-sub" class="dim"></span><span id="ports" role="group" aria-label="Listening ports" tabindex="0"></span></div></div>
       <span id="dot" class="dot" role="status" aria-label="connecting" title="connecting"></span>
-      <span id="ph-status" role="img" hidden></span>
+      <button id="pane-picker" class="menu-trigger" type="button" aria-label="Panes" title="Switch or split panes" aria-haspopup="menu" aria-controls="pop" aria-expanded="false" hidden><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M8 3v10"/></svg><span id="pane-count" aria-hidden="true"></span></button>
       <button id="more" class="menu-trigger" title="Clipboard, terminal commands, and settings" aria-haspopup="menu" aria-controls="pop" aria-expanded="false"><svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="13" rx="2.5"/><path d="m6 7 3 3-3 3m5 0h3" stroke-linecap="round" stroke-linejoin="round"/></svg>Tools<span class="caret" aria-hidden="true"></span></button>
     </header>
     <div id="console">
@@ -71,7 +71,6 @@
           <button id="find-terminal" type="button" hidden>Find a terminal</button>
         </div>
         <div id="pane" hidden><div id="stage"><div id="term"></div></div></div>
-        <div id="pill" hidden><div id="pill-marks" aria-label="Panes in this tab"></div><button id="pill-add" class="fab" type="button" aria-label="Split this pane: a new shell on its right" title="Split right">+</button></div>
         <div id="keys" hidden aria-label="Extra keys">
           <div id="keys-more" hidden></div>
           <div id="keys-main"></div>

@@ -7,7 +7,9 @@ import json
 import os
 import re
 import unittest
+from copy import deepcopy
 from pathlib import Path
+from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
@@ -242,8 +244,11 @@ class LayoutTest(WorkspaceFixture):
         expect(self.loc('html')).to_have_attribute('data-screen', 'term')
         expect(self.loc('#pane')).to_be_visible()
         expect(self.loc('#term')).to_contain_text('git status')
-        expect(self.loc('#pill-marks').get_by_role('button', name='Pane 1 of 2: Editor')).to_be_visible()
-        expect(self.loc('#pill-marks').get_by_role('button', name='Pane 2 of 2: Watcher')).to_be_visible()
+        picker = self.loc('#pane-picker')
+        expect(picker).to_have_accessible_name('Panes, 2 open')
+        expect(picker.locator('#pane-count')).to_have_text('2')
+        self.assertGreaterEqual(picker.bounding_box()['height'], 44)
+        self.assertGreaterEqual(picker.bounding_box()['width'], 44)
         tools = self.page.get_by_role('button', name='Tools', exact=True)
         expect(tools.locator('svg')).to_be_visible()
         expect(tools.locator('.caret')).to_be_visible()
@@ -251,6 +256,14 @@ class LayoutTest(WorkspaceFixture):
         face = tools.evaluate("button => getComputedStyle(button, '::before').height")
         self.assertEqual(face, '30px')
         self.shot('phone')
+        picker.press('ArrowDown')
+        menu = self.loc('#pop')
+        expect(picker).to_have_attribute('aria-expanded', 'true')
+        expect(menu.get_by_role('menuitemradio', name='Editor', exact=True)).to_have_attribute('aria-checked', 'true')
+        expect(menu.get_by_role('menuitemradio', name='Watcher', exact=True)).to_have_attribute('aria-checked', 'false')
+        self.page.keyboard.press('Escape')
+        expect(picker).to_be_focused()
+        expect(picker).to_have_attribute('aria-expanded', 'false')
         tools.tap(position={'x': 10, 'y': 2})  # Above the outline, inside the touch target.
         expect(tools).to_have_attribute('aria-expanded', 'true')
         self.page.keyboard.press('Escape')
@@ -274,11 +287,75 @@ class LayoutTest(WorkspaceFixture):
         self.shot('phone-switcher')
         cards.last.click()
         expect(self.loc('#ph-tab')).to_have_text('Build')
-        expect(self.loc('#pill-marks')).to_be_hidden()
+        expect(picker).to_have_accessible_name('Panes, 1 open')
+        expect(picker.locator('#pane-count')).to_have_text('1')
         self.loc('#menu').click()
         expect(self.loc('html')).to_have_attribute('data-screen', 'list')
         self.page.go_forward()
         expect(self.loc('html')).to_have_attribute('data-screen', 'term')
+
+    def test_phone_picker_splits_and_opens_third_pane(self):
+        self.enterContext(patch.dict(OUTPUT, b5=b'New shell ready\r\n'))
+        self.start('phone', 390, 844)
+        self.loc('#tree').get_by_role('button', name='Editor', exact=True).tap()
+        expect(self.loc('#term')).to_contain_text('git status')
+        picker, menu = self.loc('#pane-picker'), self.loc('#pop')
+        picker.tap()
+        menu.get_by_role('menuitem', name='Split right', exact=True).tap()
+        self.page.evaluate('() => new Promise(requestAnimationFrame)')
+        splits = [m for m in self.main_sent if m['t'] == 'split']
+        self.assertEqual(splits, [{'t': 'split', 'session': 's1', 'block': 'b1', 'below': False}])
+
+        sessions = deepcopy(SESSIONS)
+        workbench = sessions[0]
+        workbench['blocks'].append({'id': 'b5', 'label': 'Shell', 'window': 'w1'})
+        window = workbench['windows'][0]
+        window['focused'] = 'b5'
+        window['panes'] = [
+            {'b': 'b1', 'r': [0, 0, 0.25, 1]},
+            {'b': 'b5', 'r': [0.25, 0, 0.25, 1]},
+            {'b': 'b3', 'r': [0.5, 0, 0.5, 1]},
+        ]
+        self.sockets[0].send(json.dumps({'t': 'tree', 'sessions': sessions}))
+        expect(self.loc('#term')).to_contain_text('New shell ready')
+        expect(self.loc('#ph-tab')).to_have_text('Shell')
+        expect(picker).to_have_accessible_name('Panes, 3 open')
+        expect(picker.locator('#pane-count')).to_have_text('3')
+        self.assertEqual([m['block'] for m in self.main_sent if m['t'] == 'open'], ['b1', 'b5'])
+
+        picker.tap()
+        expect(menu.get_by_role('menuitemradio')).to_have_count(3)
+        expect(menu.get_by_role('menuitemradio', name='Shell', exact=True)).to_have_attribute('aria-checked', 'true')
+        if os.getenv('RWEB_SCREENSHOTS'):
+            expect(self.loc('#notice')).to_be_hidden(timeout=8000)
+            self.shot('phone-pane-picker-three')
+        menu.get_by_role('menuitemradio', name='Watcher', exact=True).tap()
+        expect(self.loc('#term')).to_contain_text('Watching source files')
+        expect(self.loc('#ph-tab')).to_have_text('Watcher')
+        picker.tap()
+        expect(menu.get_by_role('menuitemradio', name='Watcher', exact=True)).to_have_attribute('aria-checked', 'true')
+        menu.get_by_role('menuitemradio', name='Shell', exact=True).tap()
+        expect(self.loc('#term')).to_contain_text('New shell ready')
+        expect(self.loc('#ph-tab')).to_have_text('Shell')
+        picker.tap()
+        menu.get_by_role('menuitem', name='Split below', exact=True).tap()
+        self.page.evaluate('() => new Promise(requestAnimationFrame)')
+        self.assertEqual([m for m in self.main_sent if m['t'] == 'split'], splits + [
+            {'t': 'split', 'session': 's1', 'block': 'b5', 'below': True},
+        ])
+
+    def test_phone_picker_view_only(self):
+        self.start('phone', 390, 844, locked=True)
+        self.loc('#tree').get_by_role('button', name='Editor', exact=True).tap()
+        expect(self.loc('#term')).to_contain_text('git status')
+        picker, menu = self.loc('#pane-picker'), self.loc('#pop')
+        picker.tap()
+        expect(menu.get_by_role('menuitem', name='Split right', exact=True)).to_be_disabled()
+        expect(menu.get_by_role('menuitem', name='Split below', exact=True)).to_be_disabled()
+        menu.get_by_role('menuitemradio', name='Watcher', exact=True).tap()
+        expect(self.loc('#term')).to_contain_text('Watching source files')
+        expect(self.loc('#term textarea')).not_to_be_focused()
+        self.assertFalse(any(m['t'] in ('focus_block', 'split') for m in self.main_sent))
 
     def test_tablet(self):
         self.start('tablet', 820, 1180)

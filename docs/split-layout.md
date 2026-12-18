@@ -220,7 +220,9 @@ What follows for rweb:
   `+` keeps opening a new terminal in the session as today. New tabs and closing are in a `⋯` menu.
 - **The session list** has a row per tab, not per terminal.
 
-## Phone: one pane, the pane pill and the pane switcher
+## Phone: original single-pane design
+
+The current phone UI puts pane switching and both split directions in the header's pane picker. The sketches below record the original design.
 
 A phone in portrait has about 393 × 350 CSS pixels of stage once the key bar and the soft keyboard are
 up. Two 80-column panes side by side would get under 2.5 px per column, so a live split there can be

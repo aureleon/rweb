@@ -890,11 +890,7 @@ test('the phone list has a row per tab, in Rex\'s order, opening Rex\'s focused 
   assert.equal(K.tabOf(K.phoneTabs(s), 'q'), null);
 });
 
-test('tiles, the search and the host name', () => {
-  assert.equal(K.tileLetter('vim'), 'V');
-  assert.equal(K.tileLetter('  ~/code'), 'C');
-  assert.equal(K.tileLetter('Élan'), 'É');
-  assert.equal(K.tileLetter('---'), '•');
+test('session search and host labels', () => {
   assert.equal(K.matchesFilter('', 'x'), true);
   assert.equal(K.matchesFilter('Cod wo', 'code', 'work'), true);
   assert.equal(K.matchesFilter('codework', 'code', 'work'), false);

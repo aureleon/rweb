@@ -11,7 +11,7 @@ away from your Rex machines.** Open your Rex sessions in a phone, tablet or lapt
 waiting prompt, run a quick command, and go. Not affiliated with Superlogical.
 
 Use the session list to see which panes are joined, or choose **Needs attention** to open a waiting prompt.
-Drag a terminal tab onto a pane edge to make a split. **Tools → Find in this pane** searches retained output without typing into the shell.
+Drag a terminal tab onto a pane edge to make a split. On your phone, tap the pane count in the top bar to switch or split panes. **Tools → Find in this pane** searches retained output without typing into the shell.
 
 <p align="center">
   <img src="assets/screenshots/desktop.png" alt="Editor and Build after dragging the Build tab to the right edge of Editor" width="650">

@@ -16,7 +16,7 @@ the Rex API revisions it speaks.
 
 - The session list groups tiled panes by Rex window on desktop and phone. Search by session, window, or pane name. Drag a tab to a pane edge to split it, or to a window boundary to reorder windows.
 - **Needs attention** shows outstanding blocked and failed panes, including current status read after startup or reconnect. Bells and transient notifications do not count as outstanding work.
-- **Tools** includes retained-output search, clipboard actions, and alternatives to reserved keys. F6 switches focus between the terminal and its tools. On phone, the **Tabs** button beside **View only** opens the tab overview. The terminal subtitle shows the host and session, and the active pane status sits beside **Tools**. Use **Wheel speed** in Settings to adjust scrollback in either renderer.
+- **Tools** includes retained-output search, clipboard actions, and alternatives to reserved keys. F6 switches focus between the terminal and its tools. On phone, the **Tabs** button beside **View only** opens the tab overview. The terminal subtitle shows the host and session, and the status indicator sits next to the pane name. The pane count in the top bar opens a picker for switching and splitting panes. Use **Wheel speed** in Settings to adjust scrollback in either renderer.
 - Each browser tab restores its own terminal. Refreshing Sessions on a phone keeps the list open. Paused panes and offline actions are marked separately. A host alias can distinguish machines in the header and browser title.
 - View only cancels pending uploads. The download picker waits for the current directory listing before enabling file choices.
 

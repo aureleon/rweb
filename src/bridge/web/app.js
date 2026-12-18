@@ -1217,7 +1217,6 @@ function clearView(text) {
   state.pendingNew = null; state.current = null; state.opened = false; state.openedFromAlert = false; state.exited = null; state.viewGen++;
   dropForeignUploads();
   $('pane').hidden = true; $('keys').hidden = true; $('empty').hidden = false; $('empty-message').textContent = text;
-  $('pill').hidden = true;
   renderAll(); updateControls(); renderStatus();
 }
 
@@ -1823,8 +1822,12 @@ function followRexFocus(prevTree) {
 function blockLabel(s, id) { const b = s.blocks.find(x => x.id === id); return b ? b.label : ''; }
 function renderPhoneChrome() {
   const ct = isPhone() ? currentTab() : null;
-  $('pill').hidden = !ct || $('pane').hidden;
-  const info = ct?.info, tab = ct?.tab;
+  const info = ct?.info, count = ct?.tab?.blocks.length || 0;
+  const picker = $('pane-picker');
+  picker.hidden = !count || $('pane').hidden;
+  $('pane-count').textContent = count || '';
+  picker.setAttribute('aria-label', count ? 'Panes, ' + count + ' open' : 'Panes');
+  if (picker.hidden && picker.getAttribute('aria-expanded') === 'true') closePop(false);
   $('ph-tab').textContent = info?.b.label || '';
   $('ph-ses').textContent = info?.s.label || '';
   const status = $('ph-status');
@@ -1839,23 +1842,49 @@ function renderPhoneChrome() {
     markPane(status, info.s.id, info.b.id, signal);
     status.setAttribute('aria-label', signalNames[signal.state]);
   }
-  if (!tab) return;
-  const marks = $('pill-marks'); marks.replaceChildren();
-  marks.hidden = tab.blocks.length < 2;
-  tab.blocks.forEach((id, i) => {
-    const label = blockLabel(info.s, id);
-    const m = el('button', 'mark', K.tileLetter(label));
-    markPane(m, info.s.id, id);
-    m.type = 'button';
-    m.setAttribute('aria-label', `Pane ${i + 1} of ${tab.blocks.length}: ${label}`);
-    if (id === info.b.id) m.setAttribute('aria-current', 'true');
-    paneGesture(m, () => pickPane(info.s.id, id));
-    marks.append(m);
-  });
-  $('pill-add').disabled = !canManage();
 }
-// `+` splits the pane on screen and starts a shell on its right, as Rex for iOS's does.
-$('pill-add').onclick = () => splitPane(false);
+
+// Suppress the synthesized mouse focus change, leaving the touch click available in WebKit.
+function keepPaneTyping(event) {
+  if (isTouchClick(event) && document.activeElement === term.textarea) {
+    event.preventDefault();
+  }
+}
+function phonePanePicker(pop, typing) {
+  const ct = currentTab();
+  if (!ct?.tab) return;
+  const {s, b} = ct.info, held = holdView();
+  for (const id of ct.tab.blocks) {
+    const choice = item(pop, '', () => {
+      closePop(!typing);
+      if (!stillView(held) || !available() || !sessionOnline(s.id) || !currentTab()?.tab?.blocks.includes(id)) return;
+      pickPane(s.id, id);
+      if (typing && !state.observe) term.focus();
+    });
+    choice.classList.add('pane-choice');
+    choice.setAttribute('role', 'menuitemradio');
+    choice.setAttribute('aria-checked', String(id === b.id));
+    choice.append(el('span', 'pane-picker-label', blockLabel(s, id)));
+    markPane(choice, s.id, id);
+    if (typing) choice.onmousedown = keepPaneTyping;
+  }
+  pop.append(el('div', 'pop-rule'));
+  for (const [label, below] of [['Split right', false], ['Split below', true]]) {
+    const action = item(pop, label, () => {
+      closePop(!typing);
+      if (stillView(held)) splitPane(below);
+    });
+    action.dataset.paneSplit = '';
+    action.disabled = !canManage() || !sessionOnline(s.id);
+    if (typing) action.onmousedown = keepPaneTyping;
+  }
+}
+$('pane-picker').onmousedown = keepPaneTyping;
+$('pane-picker').onclick = event => {
+  const typing = isTouchClick(event) && document.activeElement === term.textarea;
+  openPop($('pane-picker'), pop => phonePanePicker(pop, typing), undefined, !typing);
+};
+
 // After a split or a border moved from this page, the panes it touched are sized to their new rects
 // (owner, 2026-12-05; keys.js `paneSizeRequests`). Rex applies a size only when no other client owns
 // the terminal, so a layout Rex.app shows keeps Rex.app's sizes.
@@ -1888,7 +1917,7 @@ function sizeChangedPanes() {
   for (const r of reqs) { split.sizes.delete(K.alertKey(ps.session, r.b)); send({t: 'size_pane', session: ps.session, block: r.b, cols: r.cols, rows: r.rows}); }
 }
 function splitPane(below) {
-  const info = currentInfo(); if (!info || !canManage()) return;
+  const info = currentInfo(); if (!info || !canManage() || !sessionOnline(info.s.id)) return;
   state.pendingNew = {session: info.s.id, count: info.s.blocks.length, viewGen: state.viewGen, at: Date.now(), anchor: info.b.id};
   notePaneChange(info.s, K.windowOf(info.s, info.b.id));
   send({t: 'split', session: info.s.id, block: info.b.id, below: !!below});
@@ -2090,8 +2119,6 @@ function phoneMore(pop) {
       }).disabled = !canManage();
     }
     rule();
-    item(pop, 'Split right', () => { closePop(); splitPane(false); }).disabled = !canManage();
-    item(pop, 'Split below', () => { closePop(); splitPane(true); }).disabled = !canManage();
     item(pop, 'New floating pane', () => { closePop(); newFloatingPane(s, w); }).disabled = !canManage();
     item(pop, 'New tab', () => { closePop(); newTab(); }).disabled = !canManage();
     rule();
@@ -2112,7 +2139,7 @@ function phoneMore(pop) {
 // across the header to the next or previous tab; across the switcher's grid to another session.
 // Only a quick, clearly sideways, one-finger stroke counts (keys.js `swipeDir`), not one from the
 // screen's edge (the browser's back gesture) and not while text is selected. A swipe on past the tab's
-// last pane splits it to the right, as `+` does (Rex for iOS, the owner's phone, 2026-12-05); otherwise
+// last pane splits it to the right (Rex for iOS, checked 2026-12-05); otherwise
 // it moves no further than the first or last.
 function onSwipe(elm, step) {
   let t0 = null;
@@ -2148,7 +2175,16 @@ function updateControls() {
   $('new-session').disabled = !canCreateOn(hostId(target));
   $('new-session').setAttribute('aria-label', target ? 'New session on ' + target.name : 'New session');
   $('new-session').title = $('new-session').disabled ? 'Session creation unavailable' : $('new-session').getAttribute('aria-label');
-  $('tab-add').disabled = $('pill-add').disabled = !canManage() || !sessionOnline(state.current?.session);
+  const paneOnline = sessionOnline(state.current?.session);
+  $('tab-add').disabled = !canManage() || !paneOnline;
+  const picker = $('pane-picker');
+  picker.disabled = !available() || !paneOnline;
+  if (picker.getAttribute('aria-expanded') === 'true') {
+    if (picker.hidden || picker.disabled) closePop(false);
+    else {
+      for (const action of $('pop').querySelectorAll('[data-pane-split]')) action.disabled = !canManage();
+    }
+  }
   const canToggleObserve = !state.locked && (available() || (state.manageHosts && bridgeAvailable()));
   { const eye = $('list-eye'); eye.setAttribute('aria-pressed', String(state.observe)); eye.disabled = !canToggleObserve; eye.title = state.locked ? 'View only (locked by the server)' : 'View only'; }
   $('menu').setAttribute('aria-expanded', String($('list').classList.contains('open')));
@@ -2868,13 +2904,14 @@ function closePop(restore = true) {
 }
 // A dropdown from `anchor`, or with a `title` a sheet from the bottom of the screen (the phone's
 // settings, as Rex for iOS shows them).
-function openPop(anchor, build, title) {
-  if (popFor === anchor) return closePop();
-  closePop();
+function openPop(anchor, build, title, focusFirst = true) {
+  if (popFor === anchor) return closePop(focusFirst);
+  closePop(focusFirst);
   const pop = $('pop'); pop.replaceChildren();
   const sheet = typeof title === 'string';
   pop.classList.toggle('sheet', sheet);
   pop.classList.toggle('host-pop', anchor === $('host-picker'));
+  pop.classList.toggle('pane-pop', anchor === $('pane-picker'));
   if (sheet) {
     pop.style.top = ''; pop.style.left = '';
     const t = el('div', 'sheet-title');
@@ -2892,7 +2929,7 @@ function openPop(anchor, build, title) {
     pop.style.left = Math.max(6, Math.min(innerWidth - pop.offsetWidth - 6, anchor === $('host-picker') ? r.left : r.right - pop.offsetWidth)) + 'px';
   }
   anchor.setAttribute('aria-expanded', 'true'); popFor = anchor;
-  const first = pop.querySelector('button:not(:disabled)'); if (first) first.focus();
+  if (focusFirst) pop.querySelector('button:not(:disabled)')?.focus();
 }
 document.addEventListener('pointerdown', e => {
   if (popFor && !$('pop').contains(e.target) && !popFor.contains(e.target)) closePop(false);
