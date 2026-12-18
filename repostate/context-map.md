@@ -26,8 +26,4 @@ owner's machines, tailnet, accounts or private repositories goes here (AGENTS.md
 
 ## Handoff
 
-The local bridge-first stack is being replayed in two phases. This browser commit covers “Rework the terminal view
-
-Align terminal headers, organize Tools into category tabs, and combine the
-phone shortcuts and modifiers into one expandable key tray. Update the
-browser tests, guide, and screenshots for the finished controls.”. The source snapshot for the finished stack is `791a899`.
+The local bridge-first stack is being replayed in two phases. This browser commit covers “Cover latched modifiers in the phone key bar”. The source snapshot for the finished stack is `791a899`.
