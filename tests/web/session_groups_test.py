@@ -29,14 +29,27 @@ class SessionGroupsTest(unittest.TestCase):
         self.enterContext(patch.object(fixture, 'SESSIONS', sessions))
         self.enterContext(patch.dict(fixture.OUTPUT, {b['id']: b'$ ' for b in s['blocks'] if b['id'] not in fixture.OUTPUT}))
 
+    def check_status_column(self):
+        badge = self.loc('#attention-count').bounding_box()
+        center = badge['x'] + badge['width'] / 2
+        for marker in self.loc('#tree .block .sdot').all():
+            dot = marker.bounding_box()
+            self.assertAlmostEqual(center, dot['x'] + dot['width'] / 2, delta=1)
+
     def test_desktop_groups(self):
         self.named_windows()
         self.start('desktop', 1360, 900)
+        self.check_status_column()
         groups = self.loc('.session[data-session="s1"] .pane-group')
         expect(groups).to_have_count(2)
         expect(groups.nth(0)).to_contain_text('Watcher')
         expect(groups.nth(1)).to_contain_text('Logs')
         expect(groups.nth(1)).not_to_contain_text('Notes')
+        folder = self.loc('[data-fold="s1"]').bounding_box()
+        joined = groups.first.locator('.tab-label').first.bounding_box()
+        single = self.loc('.session[data-session="s1"] > .block .tab-label').first.bounding_box()
+        self.assertGreaterEqual(joined['x'] - folder['x'], 16)
+        self.assertEqual(joined['x'], single['x'])
         self.loc('#list-search').fill('development watcher')
         expect(self.loc('#tree .block .label')).to_have_text(['Watcher'])
 
@@ -45,7 +58,33 @@ class SessionGroupsTest(unittest.TestCase):
         self.loc('#tree').get_by_role('button', name='Editor', exact=True).click()
         expect(self.loc('#tree .pane-group')).to_have_count(0)
         self.drag_build(preview=True)
-        expect(self.loc('#tree .pane-group .block .label')).to_have_text(['Editor', 'Build'])
+        group = self.loc('#tree .pane-group')
+        rows = group.locator('.block .label')
+        expect(rows).to_have_text(['Editor', 'Build'])
+        icon = group.locator('.pane-link .split-tag').bounding_box()
+        first, second = [row.bounding_box() for row in rows.all()]
+        self.assertEqual(first['x'], second['x'])
+        self.assertLessEqual(icon['x'] + icon['width'], first['x'])
+        self.assertAlmostEqual(icon['y'] + icon['height'] / 2, (first['y'] + first['height'] + second['y']) / 2, delta=1)
+        expect(group.locator('.label[aria-current=true]')).to_have_text('Editor')
+        group.get_by_role('button', name='Build', exact=True).click()
+        expect(self.loc('#tabs [aria-current=true]')).to_have_text('Build')
+        expect(group.locator('.label[aria-current=true]')).to_have_text('Build')
+        active = group.locator('.block.current')
+        expect(active).to_have_css('background-color', 'rgba(0, 0, 0, 0)')
+        button = active.locator('.label')
+        expect(button).not_to_have_css('background-color', 'rgba(0, 0, 0, 0)')
+        highlight = button.bounding_box()
+        dot = button.locator('.sdot').bounding_box()
+        end = highlight['x'] + highlight['width']
+        self.assertLessEqual(dot['x'] + dot['width'], end)
+        self.assertLessEqual(end, active.locator('button.small').bounding_box()['x'])
+        self.sockets[0].send('{"t":"attention","items":[],"statuses":[]}')
+        expect(button.locator('.sdot')).to_have_count(0)
+        self.assertEqual(button.bounding_box()['width'], highlight['width'])
+        group.get_by_role('button', name='Editor', exact=True).hover()
+        group.get_by_role('button', name='Terminal actions for Editor').click()
+        expect(self.page.get_by_role('menuitem', name='Rename terminal…')).to_be_visible()
 
     def test_phone_group_and_exact_search(self):
         self.named_windows()
@@ -76,6 +115,7 @@ class SessionGroupsTest(unittest.TestCase):
 
     def test_tablet_typing(self):
         self.start('tablet', 820, 1180)
+        self.check_status_column()
         tree = self.loc('#tree')
         tree.get_by_role('button', name='Build', exact=True).tap()
         ta = self.loc('#term textarea')

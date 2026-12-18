@@ -442,12 +442,12 @@ Use a unique name for each configured host (up to 16 additional hosts). For a sa
 - **Size.** Rex owns the terminal's size, and every client shares it. On a touch screen the page asks Rex
   to fit the terminal to your screen ("Fit Rex to this screen" in Settings); elsewhere it shrinks the
   text to fit instead. **+/−** in Settings changes the text size. Use **Wheel speed** in Settings to adjust the mouse-wheel scrollback speed.
-- **Needs attention.** Select the sidebar filter to see programs reporting blocked or error status.
-  Each row names the terminal and the reason. Selecting a row opens its pane without moving input
-  focus into it. Fold a session to see how many of its panes need attention.
-  The bridge reads current program status after startup and reconnect. The filter reports pending
-  reads and incomplete coverage. Settings → Notifications controls live alert sounds and browser
-  notifications.
+- **Needs attention.** Select **Needs attention** in the sidebar to see programs that report blocked or error status. A process exit changes its pane indicator, not the program-status notification count.
+  Each row names the terminal and reason. Selecting it opens the pane without starting to type into it.
+  Folded sessions show a count. The page title counts only blocked and failed programs, not bells or notifications.
+  Typing, reading the prompt, or dismissing a notification does not resolve a blocked status. Rex must report that it changed.
+  The bridge reads current program status after startup and reconnect. While status is pending or incomplete, the attention list says so. This check does not replay sounds or notifications.
+  Use **Settings → Notifications** for live alert sound and browser notifications.
 - **[Terminal tools](../assets/screenshots/menu.png)** contains copy, paste, reset, fit, and optional file transfer.
 - **Settings.** Open Settings from the sidebar or **Terminal tools**. Under Workspace, select the view and text size. On tablet and desktop, use Layout to select one pane at a time. Select **Follow Rex** to use the Rex theme, or choose a preset such as [Merino Light](../assets/screenshots/desktop-light.png).
   Use Notifications for alert sounds and browser notifications. Terminal contains input, sizing, focus, and renderer controls.

@@ -134,7 +134,12 @@ class WorkspaceFixture(unittest.TestCase):
             ws.on_message(receive)
             ws.send(json.dumps({'t': 'mode', 'rex_up': True, 'observe': locked, 'locked': locked}))
             ws.send(json.dumps({'t': 'tree', 'sessions': editor_build_tree(False) if separate_tabs else SESSIONS}))
-            ws.send(json.dumps({'t': 'alert', 'kind': 'error', 'session': 's2', 'block': 'b4'}))
+            fault = {'session': 's2', 'block': 'b4', 'kind': 'error'}
+            ws.send(json.dumps(dict(fault, t='alert')))
+            statuses = [{'session': 's2', 'block': 'b4', 'state': 'error'},
+                        {'session': 's1', 'block': 'b2', 'state': 'passed', 'exit_code': 0},
+                        {'session': 's1', 'block': 'b1' if separate_tabs else 'b3', 'state': 'working'}]
+            ws.send(json.dumps({'t': 'attention', 'items': [fault], 'statuses': statuses}))
 
         ctx.route('**/*', asset)
         ctx.route_web_socket('**/*', socket)

@@ -65,7 +65,7 @@ class AttentionTest(WorkspaceFixture):
     def test_phone_attention_ignores_folds(self):
         self.start('phone', 390, 844)
         self.loc('#tree [data-fold="s2"]').tap()
-        expect(self.loc('#tree .waiting-count')).to_have_text('1')
+        expect(self.loc('#tree .session-status')).to_have_text('1 failed')
         self.loc('#attention-toggle').tap()
         self.loc('#attention-list').get_by_role('button', name=re.compile('Unit tests')).tap()
         expect(self.loc('#ph-tab')).to_have_text('Unit tests')
@@ -80,7 +80,7 @@ class AttentionTest(WorkspaceFixture):
         self.loc('#settings-done').click()
         expect(self.page).to_have_title(re.compile('Build host$'))
         self.loc('#tree [data-fold="s2"]').click()
-        expect(self.loc('#tree .waiting-count')).to_have_text('1')
+        expect(self.loc('#tree .session-status')).to_have_text('1 failed')
         self.page.reload(); expect(self.loc('#crumb-host')).to_have_text('Build host')
 
 
