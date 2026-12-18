@@ -81,6 +81,29 @@
   <div id="settings-body"></div>
 </dialog>
 
+<dialog id="hosts-dialog" aria-labelledby="hosts-title">
+  <header><h2 id="hosts-title">Manage hosts</h2><button id="hosts-done" type="button" autofocus>Done</button></header>
+  <div class="host-manager-body">
+    <ul id="hosts-list" aria-label="Rex hosts"></ul>
+    <p id="hosts-empty" class="dim" hidden>No hosts to display.</p>
+    <p id="hosts-note" class="dim" hidden></p>
+    <form id="hosts-form">
+      <h3 id="hosts-form-title" tabindex="-1">Add an SSH host</h3>
+      <fieldset id="hosts-fields">
+        <label for="host-name">Name</label>
+        <input id="host-name" maxlength="63" required autocomplete="off" autocapitalize="off" spellcheck="false">
+        <label for="host-endpoint" id="host-endpoint-label">SSH endpoint</label>
+        <input id="host-endpoint" maxlength="512" placeholder="ssh://user@example.com" required autocomplete="off" autocapitalize="off" spellcheck="false">
+      </fieldset>
+      <div class="buttons">
+        <button id="hosts-cancel" type="button" hidden>Cancel</button>
+        <button id="hosts-submit" type="submit">Add host</button>
+      </div>
+    </form>
+    <p id="hosts-result" role="status"></p>
+  </div>
+</dialog>
+
 <dialog id="dlg" aria-labelledby="dlg-title">
   <form method="dialog" id="dlg-form">
     <h2 id="dlg-title"></h2>

@@ -6,6 +6,8 @@ the Rex API revisions it speaks.
 
 ## Unreleased
 
+- On Linux and macOS, enable `--enable-host-management` to add SSH hosts in **Settings → Connection**. Use the pencil and trash buttons to edit or remove any remote host. Changes persist across bridge restarts.
+
 - Configure verified Rex hosts with `--rex-host`. The picker switches the sessions shown in the sidebar. Terminal operations and downloads follow the owning host.
 
 - **Needs attention** shows outstanding blocked and failed panes, including current status read after startup or reconnect. Bells and transient notifications do not count as outstanding work.

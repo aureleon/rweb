@@ -377,7 +377,7 @@ stop working.
 Use **one bridge with a host picker** when you want to switch machines without switching browser tabs. Two connections are involved:
 
 1. **Browser to rweb.** Choose `rweb tailscale` (HTTPS through Tailscale Serve) or `rweb ssh` (an SSH tunnel with a token).
-2. **rweb to Rex.** Without additional hosts, the bridge waits for its own Rex socket. With explicit remote addresses, it can serve a remote even when local Rex is down. On Linux or macOS, add a remote host with `--rex-host NAME=ssh://[user@]host[:port][/absolute/socket]`. The remote must already run Rex. The bridge uses system OpenSSH, existing keys or an agent, and a known host key. It cannot display a password or first-use host-key prompt. SSH can use a Tailscale DNS name.
+2. **rweb to Rex.** A standard bridge configured for local Rex alone waits for its socket. With explicit remote addresses or browser host management, the bridge can start while local Rex is down. On Linux or macOS, add a remote host with `--rex-host NAME=ssh://[user@]host[:port][/absolute/socket]`. The remote must already run Rex. The bridge uses system OpenSSH, existing keys or an agent, and a known host key. It cannot display a password or first-use host-key prompt. SSH can use a Tailscale DNS name.
 
 For example, after configuring access to your hosts, start the bridge with:
 
@@ -387,13 +387,41 @@ rweb tailscale --rex-host build=ssh://alice@build.example.ts.net --rex-host lab=
 
 Use a unique folder name for each configured host (up to 16 additional hosts). For a saved host that already has an SSH endpoint on the **local Rex server**, use `--rex-host build=@Builder`. This form waits for local Rex. rweb reads `hosts.list` once at startup, selects the first supported SSH endpoint for that label, and leaves the saved host unchanged. It does not import the whole address book, sync a separate Rex home, or try alternate endpoints if the selected one goes offline. Restart the bridge to pick up a changed endpoint. You can also give an absolute, same-user local Rex socket; on Windows use a local named pipe.
 
-Select the machine name at the top of the sidebar to browse its sessions. The picker identifies local, remote, and offline machines. Browsing a different machine leaves the open terminal and its input target unchanged. Selecting a pane changes the input target.
+Select the machine name at the top of the sidebar to browse its sessions. A check mark identifies the machine whose sessions you are browsing. The picker labels each machine as local, remote, or offline. Browsing a different machine leaves the open terminal and its input target unchanged. Selecting a pane changes the input target.
 
 Use **New session** next to the machine name to create a shell on the machine you are browsing. Its name appears in the confirmation dialog. **Search all hosts** and **Needs attention** span all machines. Running `ssh build` inside a local terminal does not move that session to the remote host. Unavailable hosts are distinct from reachable hosts with no sessions. Transfers use the selected host for downloads. Uploads, including pasted images, are available only on the bridge machine.
 
 **Native-client differences.** rweb does not implement the Rex app's direct HTTPS client, built-in tailnet sign-in, or Windows outbound SSH transport. A native `https://…` server address is not a web page and is not accepted as a `--rex-host` endpoint. Do not change a server to anonymous HTTP to work around this. Use SSH over the tailnet or run a separate rweb on that machine behind Tailscale Serve. [Rex remote access](https://www.superlogical.com/rex/docs/linux/remote-access) describes the native options.
 
 **Separate bridges** remain an option: bookmark each rweb HTTPS address or use a different local SSH-forward port for each. Give each page a **Settings → Connection → Host alias** if needed. Keep token addresses private.
+
+### Manage hosts in the browser
+
+On a Linux or macOS bridge, start `rweb tailscale --enable-host-management` or `rweb ssh --enable-host-management`.
+Open **Settings → Connection → Manage hosts**. Enter a name and an SSH endpoint such as
+`ssh://alice@build.example.ts.net`. The optional user, port, and absolute socket path use the same
+syntax as `--rex-host`. Set up the SSH login and verify its host key on the bridge machine first.
+
+Use the pencil to change a remote host's name or SSH endpoint, and the trash button to remove it.
+Renaming keeps the connection and its open terminals. Changing the endpoint reconnects under the
+new address and closes the browser views for the old address. For a command-line entry that uses a
+local socket path, the pencil can rename the host, and any replacement endpoint must use SSH.
+Changing an endpoint or removing a remote leaves its Rex sessions running.
+
+Use a writable bridge and exit **View only** to change hosts. Anyone who can authenticate to the
+enabled bridge can configure SSH endpoints using the bridge account's existing SSH access. The bridge
+supports up to 16 remote hosts across browser and command-line configuration. Host names must
+be unique across both. The local Rex endpoint is fixed.
+
+The bridge records browser changes in the private `<config>/managed-hosts.json` file. A rename of
+a command-line entry applies on restart with the same name and specification. If you remove that
+entry or change its endpoint in the browser, the original entry stays hidden across those
+restarts. To restore the original remote, add its SSH endpoint in the browser or give it a
+different name or specification on the command line. Each bridge can use its own `--config-dir`
+for these changes.
+
+You can manage hosts even when none of them are connected. A `--rex-host NAME=@LABEL` entry
+that still needs to be resolved waits for local Rex at startup.
 
 ## 9. Using the page
 
@@ -741,7 +769,7 @@ With the options alone, rweb makes no secret or token: a file you name must exis
   `--backend-secret-file PATH` (absolute) is needed with an owner rule on a TCP port. `--own-address IP`
   names this machine's Tailscale addresses when rweb should not ask `tailscale ip` (it asks at start and
   every minute after).
-- **Additional Rex hosts.** `--rex-host NAME=SPEC` (repeatable): see [Several machines](#8-several-machines) for supported addresses and saved labels.
+- **Additional Rex hosts.** Use `--rex-host NAME=SPEC` to configure hosts at startup or `--enable-host-management` to add SSH hosts and remove remote hosts in the browser. See [Several machines](#8-several-machines) for addresses, saved labels, and the browser controls.
 - **Rex and Tailscale.** `--rex-socket PATH` (absolute path, or `\\.\pipe\...` / `npipe://...` on Windows),
   `--tailscale PATH` (absolute).
 - **What the page may do.** `--observe-only`, `--history-lines N` (default 1000),
