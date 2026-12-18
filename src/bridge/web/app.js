@@ -16,7 +16,7 @@ let dbgOn = false;
 
 const state = {
   ws: null, retry: 500, observe: false, locked: false, rexUp: false,
-  haveTree: false, firstCreate: null, uiWritable: null,
+  haveTree: false, firstCreate: null, uiWritable: null, writeGen: 0,
   update: null,                           // a newer rweb the bridge found (keys.js `updateVersion`), or null
   version: null,                          // this rweb's version, from the mode frame (keys.js `pageVersion`), or null
   viewGen: 0,                             // raised each time the page shows another terminal, or none (keys.js `holdView`)
@@ -280,9 +280,34 @@ async function askMultiline(msg) {
   if (!canType()) { notice(whyNot()); return; }
   send({t: 'paste', d: p.d, force: true, session: p.view.session, block: p.view.block});
 }
+// An image on the clipboard (a screenshot, a copied picture) pastes as an upload: the blob goes
+// through the same one-time-token upload as Upload files…, and its saved path is typed at the
+// prompt. Needs the bridge started with --enable-file-transfer --upload-dir (state.canUpload).
+function imageFileOf(dt) {
+  if (!dt) return null;
+  for (const it of dt.items || []) {
+    if (it.kind === 'file' && /^image\//.test(it.type)) { const f = it.getAsFile(); if (f) return f; }
+  }
+  for (const f of dt.files || []) if (/^image\//.test(f.type)) return f;
+  return null;
+}
+function sendImagePaste(file, view) {
+  if (!view) view = holdView();
+  if (!view) return false;
+  if (!canType()) { notice(whyNot()); return true; }
+  if (!state.canUpload) { notice('The clipboard holds an image; uploads are off. Start rweb with --enable-file-transfer --upload-dir to paste it as a file.'); return true; }
+  const named = file.name ? file : new File([file], K.clipboardImageName(new Date(), file.type), {type: file.type});
+  xf.queue.push({file: named, term: {session: view.session, block: view.block}, view});
+  pumpUploads();
+  return true;
+}
 $('term').addEventListener('paste', e => {
   e.preventDefault(); e.stopPropagation();
-  sendPaste(e.clipboardData ? e.clipboardData.getData('text/plain') : '');
+  const cd = e.clipboardData;
+  const text = cd?.getData('text/plain');
+  if (text) return sendPaste(text);
+  const img = imageFileOf(cd);
+  if (img) sendImagePaste(img);
 }, true);
 // A soft keyboard's paste (and a drop) can come as an input event with no paste event before it.
 // A replacement (a spelling suggestion) is left to the input event that follows: it replaces text
@@ -290,7 +315,12 @@ $('term').addEventListener('paste', e => {
 $('term').addEventListener('beforeinput', e => {
   if (!K.isPasteInput(e.inputType) || e.inputType === 'insertReplacementText') return;
   const text = e.data || (e.dataTransfer && e.dataTransfer.getData('text/plain')) || '';
-  if (!text) return;            // nothing to take here: the input event that follows is a paste too
+  if (!text) {
+    const img = e.dataTransfer && imageFileOf(e.dataTransfer);
+    if (!img) return;           // nothing to take here: the input event that follows is a paste too
+    e.preventDefault(); e.stopPropagation();
+    return sendImagePaste(img);
+  }
   e.preventDefault(); e.stopPropagation();
   sendPaste(text);
 }, true);
@@ -337,6 +367,46 @@ function softSync(pasted) {
 
 // Physical keys go to Rex, which encodes them for the program's keyboard mode. Keys with no usable
 // code (phone keyboards, input methods) are the soft keyboard's business.
+const appleKeyboard = /Mac|iPhone|iPad|iPod/.test(navigator.platform);
+const clipboardKeys = new Set();
+let nativePasteKey = false;
+$('term').addEventListener('focusout', () => { clipboardKeys.clear(); nativePasteKey = false; });
+// Let the browser perform ordinary paste. Do not let the renderer encode the V as
+// terminal input or call preventDefault: the paste event above carries the plain text.
+for (const type of ['keydown', 'keyup']) $('term').addEventListener(type, e => {
+  if (e.isComposing || e.code !== 'KeyV') return;
+  const paste = !e.shiftKey && !e.altKey && (e.metaKey && !e.ctrlKey || !appleKeyboard && e.ctrlKey && !e.metaKey);
+  if (type === 'keydown') nativePasteKey = paste;
+  if (nativePasteKey) e.stopImmediatePropagation();
+  if (type === 'keyup') nativePasteKey = false;
+}, true);
+// A pointer selection in wterm can leave keyboard focus on the page body.
+// Never use a renderer's retained selection to claim a shortcut outside its pane.
+document.addEventListener('keydown', e => {
+  if (e.target !== document.body || !ready() || document.querySelector('dialog[open]') ||
+      e.isComposing || e.altKey || e.ctrlKey === e.metaKey || e.key.toLowerCase() !== 'c') return;
+  const sel = window.getSelection(), root = $('term');
+  if (!sel || sel.isCollapsed || !root.contains(sel.anchorNode) || !root.contains(sel.focusNode)) return;
+  const text = term.selectionText?.() || sel.toString();
+  if (!text) return;
+  e.preventDefault();
+  if (!e.repeat) copyToClipboard(text).catch(() => notice('Copy was refused. Use Copy text in the terminal menu.'));
+});
+function clipboardShortcut(e) {
+  if (e.type === 'keyup' && clipboardKeys.delete(e.code)) return true;
+  if (e.type !== 'keydown' || e.altKey || e.ctrlKey === e.metaKey) return false;
+  const key = e.key.toLowerCase();
+  if (key === 'v' && e.shiftKey) {
+    if (!e.repeat) doPaste();
+  } else if (key === 'c') {
+    const native = window.getSelection();
+    const local = native && $('term').contains(native.anchorNode) && $('term').contains(native.focusNode);
+    const selected = term.getSelection ? term.getSelection() : (term.selectionText() || (local ? native.toString() : ''));
+    if (!selected && !e.shiftKey && !e.metaKey) return false;  // Ctrl+C interrupts the foreground program.
+    if (!e.repeat && selected) copyToClipboard(selected).catch(() => notice('Copy was refused. Use Copy text in the terminal menu.'));
+  } else return false;
+  clipboardKeys.add(e.code); return true;
+}
 // Keep Tab and Escape available to terminal programs. F6 changes focus on release
 // so holding it cannot cycle focus or send an unmatched key event to Rex.
 const workspaceHint = 'Press F6 to move focus between the terminal and Terminal tools.';
@@ -365,8 +435,7 @@ term.attachCustomKeyEventHandler(e => {
   }
   if (softKey) return true;
   if (state.soft && (e.key === 'Enter' || e.key === 'Backspace')) return true;
-  if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'v') return true;      // paste
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && term.hasSelection()) return true; // copy
+  if (clipboardShortcut(e)) { e.preventDefault(); return false; }
   // Ctrl+Alt+arrow moves focus; Ctrl+Alt+Shift+arrow swaps with the pane that way (0.6.0 C2).
   if (split.live && e.ctrlKey && e.altKey && !e.metaKey && /^Arrow/.test(e.key)) {
     if (e.type === 'keydown') {
@@ -726,6 +795,7 @@ function renderStatus() {
       closePop();
       for (const id of ['dlg', 'mldlg', 'pastedlg']) if ($(id).open) $(id).close();
       forgetPaste(); state.pendingSize = null; state.pendingNew = null;
+      state.writeGen++;
     }
     renderTree(); renderCrumb();
   }
@@ -827,7 +897,7 @@ setInterval(() => {
 
 function handleMessage(m) {
   switch (m.t) {
-    case 'mode': state.tokenMode = K.tokenModeFrom(state.tokenMode, m); setDebug(K.debugOn(dbgAsked, m)); state.canDownload = !!m.download; state.canUpload = !!m.upload; state.observe = m.observe; state.locked = m.locked; state.rexUp = m.rex_up; state.update = K.updateVersion(m); state.version = K.pageVersion(m); renderUpdate(); updateControls(); renderStatus(); renderSplit(); break;
+    case 'mode': state.tokenMode = K.tokenModeFrom(state.tokenMode, m); setDebug(K.debugOn(dbgAsked, m)); state.canDownload = !!m.download; state.canUpload = !!m.upload; if (m.observe && !state.observe) stopUploadsForObserve(); state.observe = m.observe; state.locked = m.locked; state.rexUp = m.rex_up; state.update = K.updateVersion(m); state.version = K.pageVersion(m); renderUpdate(); updateControls(); renderStatus(); renderSplit(); break;
     case 'rex': state.rexUp = m.up; if (!m.up) clearAllAlerts(); renderStatus(); if (m.up) retryOpenNow(); break;
     case 'tree': {
       state.haveTree = true;
@@ -907,7 +977,7 @@ function handleMessage(m) {
       if (t) openCopy(t, false, true); else notice('Nothing has been copied by a program in this terminal yet.');
       break;
     }
-    case 'ls': if (ready() && stillView(xf.view)) renderDir(m); break;
+    case 'ls': if (takeListing()) renderDir(m); break;
     case 'xfer': onXfer(m); break;
     case 'pong': break;
   }
@@ -934,6 +1004,7 @@ function onError(m) {
       ulRefused(msg, true); state.pendingNew = null; xf.dlPending = 0; lastFit = ''; $('xf-list').setAttribute('aria-busy', 'false');
       notice(`Refused: ${msg}`); return;
     case 'ls':
+      if (!takeListing()) return;
       $('xf-list').setAttribute('aria-busy', 'false');
       if (m.code === 'stale' || m.code === 'reload') { if ($('xferdlg').open) $('xferdlg').close(); break; }
       xfNote(`Cannot list that folder: ${msg}`); return;
@@ -2572,9 +2643,16 @@ function copyToClipboard(text) {
   // The clipboard API needs a secure page and a user action; the old way is the fallback.
   const old = () => new Promise((ok, no) => {
     const ta = document.createElement('textarea'); ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
-    document.body.append(ta); ta.focus(); ta.select();
-    let good = false; try { good = document.execCommand('copy'); } catch {}
-    ta.remove(); good ? ok() : no(new Error('copy refused'));
+    const focus = document.activeElement;
+    (document.querySelector('dialog:modal') || document.body).append(ta);
+    let good = false;
+    try {
+      ta.focus({preventScroll: true}); ta.select();
+      good = document.activeElement === ta && ta.selectionStart === 0 && ta.selectionEnd === ta.value.length && document.execCommand('copy');
+    } finally {
+      ta.remove(); if (focus && focus.isConnected) focus.focus({preventScroll: true});
+    }
+    good ? ok() : no(new Error('copy refused'));
   });
   return (navigator.clipboard && navigator.clipboard.writeText ? navigator.clipboard.writeText(text) : Promise.reject()).catch(old);
 }
@@ -2583,13 +2661,16 @@ function renderCopySelection() {
   const rows = $('copytext').children;
   for (let i = 0; i < rows.length; i++) {
     rows[i].classList.toggle('sel', !!r && i >= r.from && i <= r.to);
-    rows[i].classList.toggle('mark', !!copySel && copySel.open && i === copySel.anchor);
+    rows[i].classList.toggle('mark', !!copySel && i === copySel.end);
+    rows[i].setAttribute('aria-selected', String(!!r && i >= r.from && i <= r.to));
   }
+  if (copySel) $('copytext').setAttribute('aria-activedescendant', rows[copySel.end].id);
+  else $('copytext').removeAttribute('aria-activedescendant');
   const n = r ? r.to - r.from + 1 : 0;
   $('copy-sel').disabled = !n; $('copy-clear').disabled = !n;
   $('copy-sel').textContent = n ? `Copy ${n} line${n === 1 ? '' : 's'}` : 'Copy selected';
-  $('copy-help').textContent = !copySel ? 'Tap a line to start a selection, then tap another line to select down (or up) to it.'
-    : copySel.open ? 'Now tap the last line to select down (or up) to it.' : 'Tap Copy, or tap a line to start again.';
+  $('copy-help').textContent = (n ? `${n} line${n === 1 ? '' : 's'} selected. ` : '') +
+    'Tap the first and last lines, or select a line with Up or Down. Hold Shift and press Up or Down to extend the selection.';
 }
 // `fromProgram`: the text a program put on the terminal's clipboard (already cleaned, keys.js
 // `cleanClip`), labelled as such so it is not mistaken for the terminal's own text.
@@ -2601,7 +2682,7 @@ function openCopy(text, truncated, fromProgram) {
   const build = () => {
     box.replaceChildren();
     const frag = document.createDocumentFragment();
-    copyLines.forEach((l, i) => { const d = document.createElement('div'); d.className = 'ln'; d.dataset.i = i; d.textContent = l === '' ? ' ' : l; frag.append(d); });
+    copyLines.forEach((l, i) => { const d = document.createElement('div'); d.className = 'ln'; d.dataset.i = i; d.id = 'copy-line-' + i; d.setAttribute('role', 'option'); d.textContent = l === '' ? ' ' : l; frag.append(d); });
     box.append(frag);
     renderCopySelection();
   };
@@ -2612,14 +2693,27 @@ function openCopy(text, truncated, fromProgram) {
     copyNative = on; box.contentEditable = on ? 'true' : 'false'; box.classList.toggle('native', on);
     box.setAttribute('inputmode', 'none'); box.setAttribute('spellcheck', 'false'); box.setAttribute('autocapitalize', 'off'); box.setAttribute('autocorrect', 'off');
     $('copy-native').setAttribute('aria-pressed', String(on)); $('copy-native').textContent = on ? 'Tap lines instead' : 'Use handles';
-    if (on) { copySel = null; renderCopySelection(); $('copy-help').textContent = 'Long-press a word, then drag the handles. Your device\u2019s own Copy button appears above the selection.'; }
+    copySel = null; renderCopySelection();
+    if (on) { $('copy-help').textContent = 'Long-press a word, then drag the handles. Your device\u2019s own Copy button appears above the selection.'; }
   };
   // Locked: nothing can be typed, pasted, cut or dropped, and if anything gets through anyway the
   // original text is put back.
   box.onbeforeinput = e => e.preventDefault();
   box.onpaste = box.oncut = box.ondrop = e => e.preventDefault();
   box.oninput = () => { if (box.textContent !== copyLines.map(l => l === '' ? ' ' : l).join('')) { build(); if (copyNative) box.focus(); } };
-  box.onkeydown = e => { if (copyNative && !(e.ctrlKey || e.metaKey) && e.key.length === 1) e.preventDefault(); };
+  box.onkeydown = e => {
+    if (copyNative) { if (!(e.ctrlKey || e.metaKey) && e.key.length === 1) e.preventDefault(); return; }
+    if (e.altKey || e.ctrlKey || e.metaKey || !copyLines.length) return;
+    let i = copySel ? copySel.end : -1;
+    if (e.key === 'Home') i = 0;
+    else if (e.key === 'End') i = copyLines.length - 1;
+    else if (e.key === 'ArrowDown') i = Math.min(i + 1, copyLines.length - 1);
+    else if (e.key === 'ArrowUp') i = i < 0 ? copyLines.length - 1 : Math.max(0, i - 1);
+    else return;
+    e.preventDefault();
+    copySel = {anchor: e.shiftKey && copySel ? copySel.anchor : i, end: i, open: false};
+    renderCopySelection(); box.children[i].scrollIntoView({block: 'nearest'});
+  };
   $('copy-native').onclick = () => setNative(!copyNative);
   setNative(false);
   box.onclick = e => { if (copyNative) return; const row = e.target.closest('.ln'); if (!row) return; copySel = K.tapLine(copySel, Number(row.dataset.i)); renderCopySelection(); };
@@ -2627,7 +2721,7 @@ function openCopy(text, truncated, fromProgram) {
   const done = what => () => notice(what), fail = () => notice('Could not copy: your browser refused');
   $('copy-all').onclick = () => copyToClipboard(copyFull).then(done('Copied everything'), fail);
   $('copy-last').onclick = () => copyToClipboard(K.lastLines(copyFull, 100)).then(done('Copied the last 100 lines'), fail);
-  $('copy-sel').onclick = () => { const t = K.selectedText(copyLines, copySel); if (t) copyToClipboard(t).then(done('Copied the selected lines'), fail); };
+  $('copy-sel').onclick = () => { const t = K.selectedText(copyLines, copySel); if (copySel) copyToClipboard(t).then(done('Copied the selected lines'), fail); };
   $('copy-clear').onclick = () => { copySel = null; renderCopySelection(); };
   const share = $('copy-share'); share.hidden = !navigator.share;
   share.onclick = () => navigator.share({text: copySel ? K.selectedText(copyLines, copySel) : copyFull}).catch(() => {});
@@ -2644,19 +2738,34 @@ function openCopy(text, truncated, fromProgram) {
 // terminal on screen when Paste was chosen, and goes there or nowhere.
 async function doPaste() {
   if (!canType()) return;
-  const held = holdView();
-  let text = '';
-  try { text = await navigator.clipboard.readText(); } catch { text = null; }
-  if (!stillView(held)) { if (text) notice(VIEW_CHANGED); return; }
+  const held = holdView(), gen = state.writeGen;
+  let text = null, image = null;
+  try {
+    const items = await navigator.clipboard.read();
+    const plain = items.find(it => it.types.includes('text/plain'));
+    if (plain) text = await (await plain.getType('text/plain')).text();
+    else {
+      for (const it of items) {
+        const type = it.types.find(t => t.startsWith('image/'));
+        if (type) { image = await it.getType(type); break; }
+      }
+    }
+  } catch { /* Try the text-only API or the manual paste dialog below. */ }
+  if (text === null && !image) {
+    try { text = await navigator.clipboard.readText(); } catch { /* Manual paste. */ }
+  }
+  if (gen !== state.writeGen) return notice('Connection or write access changed: paste not sent');
+  if (!stillView(held)) return notice(VIEW_CHANGED);
+  if (image) return sendImagePaste(image, held);
   if (text) return sendPaste(text, held);
   if (text === '') return notice('The clipboard is empty');
   const dlg = $('pastedlg'), ta = $('pastetext'); ta.value = '';
   const r = await dialogResult(dlg, done => {
     $('paste-cancel').onclick = () => done(null);
     dlg.querySelector('form').onsubmit = e => { e.preventDefault(); done(ta.value); };
-    setTimeout(() => ta.focus(), 0);
+    return ta;
   });
-  if (r) sendPaste(r, held);
+  if (r && gen === state.writeGen) sendPaste(r, held);
 }
 
 // ---- the key row ----
@@ -2913,7 +3022,15 @@ function setDebug(on) {
 }
 
 // ---- file transfer state (declared before connect() runs) ----
-const xf = {dir: '', home: '', entries: [], hidden: LS.get('showHidden', false), queue: [], current: null, xhr: null, pick: null, view: null, dlPending: 0};
+const xf = {dir: '', home: '', entries: [], hidden: LS.get('showHidden', false), queue: [], current: null, xhr: null, pick: null, view: null, dlPending: 0, listing: null, wanted: null, retry: 0};
+function stopUploadsForObserve() {
+  const pending = xf.pick || xf.queue.length || xf.current;
+  xf.pick = null; xf.queue = []; clearTimeout(xf.retry); xf.retry = 0;
+  // Keep the slot until its token or HTTP result arrives. A late reply must not
+  // start a PUT or schedule a retry after the page becomes writable again.
+  if (xf.current) xf.current.cancelled = true;
+  if (pending) notice(xf.xhr ? 'View only: the current upload can finish. Pending uploads were canceled.' : 'View only: pending uploads were canceled.');
+}
 function handleUploadSocketClose() {
   const act = K.uploadOnSocketClose({hasXhr: !!xf.xhr, hasCurrent: !!xf.current, queueLen: xf.queue.length});
   if (act.dropCurrent) xf.current = null;
@@ -2963,7 +3080,8 @@ function xfNote(text) { $('xf-note').textContent = text || ''; }
 // through that terminal, and is closed if another is on screen by the time something in it is asked.
 function xfAsk(msg) {
   if (!stillView(xf.view)) { if ($('xferdlg').open) $('xferdlg').close(); notice(VIEW_CHANGED); return false; }
-  send({...msg, session: xf.view.session, block: xf.view.block}); return true;
+  if (!canType()) { xfNote(whyNot()); return false; }
+  return send({...msg, session: xf.view.session, block: xf.view.block});
 }
 function openFiles() {
   xf.view = holdView(); if (!xf.view) return;
@@ -2971,10 +3089,32 @@ function openFiles() {
   $('xferdlg').showModal();
   listDir('');
 }
-function listDir(path) { if (xfAsk({t: 'ls', path})) $('xf-list').setAttribute('aria-busy', 'true'); }
+function listDir(path) {
+  xf.dir = ''; xf.home = ''; xf.entries = [];
+  $('xf-path').textContent = ''; $('xf-up').disabled = true;
+  $('xf-list').replaceChildren(); $('xf-list').setAttribute('aria-busy', 'true');
+  xfNote('Loading folder…');
+  xf.wanted = {path, ws: state.ws};
+  // The bridge sends no listing ID. Keep one request outstanding per socket
+  // and replace the desired path on navigation or reopen.
+  if (!xf.listing || xf.listing.ws !== state.ws) sendListing();
+}
+function sendListing() {
+  xf.listing = null;
+  if (!$('xferdlg').open || !xf.wanted) return;
+  if (xfAsk({t: 'ls', path: xf.wanted.path})) xf.listing = xf.wanted;
+  else $('xf-list').setAttribute('aria-busy', 'false');
+}
+function takeListing() {
+  const req = xf.listing; xf.listing = null;
+  if (!req || !$('xferdlg').open || !ready() || !stillView(xf.view)) return false;
+  if (req !== xf.wanted) { sendListing(); return false; }
+  xf.wanted = null;
+  return true;
+}
 
 function renderDir(m) {
-  xf.dir = m.path || xf.dir; xf.home = m.home || xf.home; xf.entries = m.entries || [];
+  xf.dir = m.path || xf.dir; xf.home = m.home || xf.home; xf.entries = m.status === 'ok' ? m.entries || [] : [];
   $('xf-path').textContent = K.shortDirPath(xf.dir, xf.home);
   $('xf-up').disabled = K.isRootPath(xf.dir);
   $('xf-list').setAttribute('aria-busy', 'false');
@@ -2984,6 +3124,7 @@ function renderDir(m) {
 }
 function drawDir() {
   const list = $('xf-list'); list.replaceChildren();
+  if (xf.wanted) return;
   const q = $('xf-filter').value.trim().toLowerCase();
   const rows = xf.entries.filter(e => (xf.hidden || !e.n.startsWith('.')) && (!q || e.n.toLowerCase().includes(q)))
     .sort((a, b) => (b.d - a.d) || a.n.localeCompare(b.n, undefined, {sensitivity: 'base'}));
@@ -2993,6 +3134,7 @@ function drawDir() {
     const shownName = K.cleanAlertText(e.n, 200) || e.n;
     b.append(el('span', 'xf-ico', e.d ? '\u{1F4C1}' : '\u{1F4C4}'), el('span', 'xf-name', shownName));
     b.onclick = () => {
+      if (xf.wanted || !b.isConnected) return;
       const full = joinPath(xf.dir, e.n);
       if (e.d) { $('xf-filter').value = ''; listDir(full); }
       else if (xfAsk({t: 'dl', path: full})) { xf.dlPending++; xfNote(`Asking for ${shownName}…`); }
@@ -3025,24 +3167,25 @@ function onXfer(m) {
     if ($('xferdlg').open) { $('xferdlg').close(); }
   } else if (m.kind === 'upload' && xf.current) {
     // The token is good only for the view of the terminal it was asked for; the page has switched since.
+    if (xf.current.cancelled || state.observe) { xf.current = null; return pumpUploads(); }
     if (!stillView(xf.current.view)) { xf.current = null; return pumpUploads(true); }
     putFile(xf.current.file, m.token);
   }
 }
 
 $('upfile').onchange = e => {
-  const view = xf.pick || holdView();
+  const view = xf.pick;
   xf.pick = null;
   const files = [...e.target.files];
   e.target.value = '';
-  if (!files.length) return;
+  if (!files.length || !view || !canType()) return;
   if (!stillView(view)) { notice(VIEW_CHANGED); return; }
   for (const file of files) xf.queue.push({file, term: {session: view.session, block: view.block}, view});
   pumpUploads();
 };
 // `stopped`: an upload was already dropped for another terminal (say so even if none is queued).
 function pumpUploads(stopped) {
-  if (xf.current) return;
+  if (xf.current || xf.retry) return;
   if (xf.queue.length) {
     const keep = [], drop = [];
     for (const u of xf.queue) (u && stillView(u.view) ? keep : drop).push(u);
@@ -3057,10 +3200,14 @@ function pumpUploads(stopped) {
 // front of the queue and is asked for again a second later (three times at most); otherwise it is
 // dropped. Either way the queue moves on.
 function ulRefused(msg, rate) {
+  if (xf.xhr) return;
   const f = xf.current; xf.current = null;
   if (!f) return;
+  if (f.cancelled || state.observe) {
+    notice(`Upload of ${f.file.name} did not finish. It will not be retried.`); pumpUploads(); return;
+  }
   const tries = (ulRefused.tries.get(f) || 0) + 1;
-  if (rate && tries <= 3) { ulRefused.tries.set(f, tries); xf.queue.unshift(f); setTimeout(pumpUploads, 1100); return; }
+  if (rate && tries <= 3) { ulRefused.tries.set(f, tries); xf.queue.unshift(f); xf.retry = setTimeout(() => { xf.retry = 0; pumpUploads(); }, 1100); return; }
   ulRefused.tries.delete(f);
   notice(`Cannot upload ${f.file.name}: ${msg}`);
   pumpUploads();
