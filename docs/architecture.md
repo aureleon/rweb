@@ -296,7 +296,7 @@ The session tree identifies Rex sessions, windows, and panes. The sidebar and ta
 
 The focused pane uses the main WebSocket. With wterm and enough space, tablet and desktop views open output-only sockets for the other visible terminals. A paused secondary pane keeps its last output until a fresh redraw arrives. Behind an SSH tunnel, reconnecting it requires a user action. The phone uses the main terminal and a switcher instead of extra live panes.
 
-The browser keeps its last terminal in `sessionStorage` for each tab. Device preferences, including the host alias, use `localStorage`. The alias is a display label, not an address or access rule.
+The browser keeps its last terminal in `sessionStorage` for each tab. Device preferences, including the host alias, use `localStorage`. The alias is a display label, not an address or access rule. **Find in this pane** searches pages of retained renderer rows locally. It sends neither a command to the shell nor a history request to Rex.
 
 ## Input, from the browser to Rex
 

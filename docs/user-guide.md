@@ -433,6 +433,10 @@ Use a unique name for each configured host (up to 16 additional hosts). For a sa
   Use Cmd+V on Mac or Ctrl+V on other platforms to paste. Ctrl+Shift+V also pastes. Multiline paste uses the same confirmation as the menu.
   If clipboard access is unavailable, use **Copy text** or the **Paste** dialog. In **Copy text**, select the first and last lines of a range, then copy the selection. Search fields and dialogs keep their normal shortcuts.
 - **Typing on a phone.** Tap the terminal to show the keyboard. The key row has Esc, ^C, Enter, modifiers, and Tab. Tap **⋯** for extra keys. Tap a modifier to apply it to the next key, or hold it while you tap another key. For arrows, drag from the center of the joystick. Hold to repeat. The keyboard button beside it hides or shows the keyboard.
+- **Find in this pane.** Open **Terminal tools → Find in this pane**. Enter exact, case-sensitive text and use **Next** or **Previous**.
+  The dialog names the pane and shows which rows it searched. It uses output retained in this browser, not the entire server history.
+  Select **Search older rows** for earlier output. New output freezes the displayed matches. Select **Restart at newest rows** to search the new output.
+  The query never goes to the shell. Terminal Ctrl+F is unchanged.
 - **Scrolling.** Drag to scroll back through history. Over a full-screen program (an editor, a pager, a
   coding agent) a drag scrolls inside that program, as a mouse wheel would.
 - **Size.** Rex owns the terminal's size, and every client shares it. On a touch screen the page asks Rex

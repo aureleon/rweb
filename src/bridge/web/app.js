@@ -773,6 +773,7 @@ async function toggleDesktopNotify() {
   }
 }
 function renderStatus() {
+  if ($('find-dialog').open && !stillView(findView)) $('find-dialog').close();
   const dot = $('dot');
   let cls = 'good', label = 'connected', banner = null, bad = false;
   const waiting = state.link.phase === 'waiting';
@@ -2459,6 +2460,10 @@ function buildActions(pop) {
   if (state.canDownload) item(pop, 'Download a file…', () => { closePop(); openFiles(); }, 'pop-dl').disabled = !ready() || !canManage();
   if (state.canUpload) item(pop, 'Upload files…', () => { closePop(); xf.pick = holdView(); $('upfile').click(); }, 'pop-ul').disabled = !ready() || !canManage();
   const held = holdView();
+  item(pop, 'Find in this pane…', () => {
+    closePop();
+    if (ready() && stillView(held)) openPaneFind(held);
+  }, 'pop-find').disabled = !ready();
   // Keep keys reserved by the browser or workspace available to terminal programs.
   for (const [label, code, mods] of [['Ctrl+W', 'key_w', {ctrl: true}], ['Ctrl+U', 'key_u', {ctrl: true}], ['F6', 'f6', {}]]) {
     item(pop, 'Send ' + label, () => {
@@ -2487,6 +2492,108 @@ function buildActions(pop) {
   }, 'pop-fit');
   item(pop, 'Load all scrollback', () => { closePop(); send({t: 'more_history'}); }, 'pop-hist');
 }
+// Freeze the local renderer's text on open. No bridge request competes with Copy text.
+let findView = null, findText = '', findHits = [], findIndex = 0, findPage = null;
+function startFindPages(view) {
+  stopFindPages();
+  let buf;
+  if (termKind === 'wterm') buf = term.findBuffer();
+  else {
+    const active = term.buffer.active;
+    buf = {length: active.length, width: () => term.cols, line(row) {
+      const l = active.getLine(row);
+      return {text: l.translateToString(false), wrapped: l.isWrapped};
+    }};
+  }
+  const ws = state.ws, cols = term.cols, rows = term.rows;
+  const s = state.tree.find(s => s.id === view.session);
+  const name = s ? `${s.label} / ${blockLabel(s, view.block) || view.block}` : view.block;
+  const p = findPage = {buf, name, first: buf.length, stale: false, timer: 0};
+  const changed = () => {
+    if (p !== findPage || p.stale) return;
+    p.stale = true; clearTimeout(p.timer);
+    $('find-older').disabled = true; $('find-restart').disabled = false;
+    $('find-progress').textContent = 'Terminal output changed. This snapshot is frozen. Restart to search another page.';
+  };
+  // wterm writes in the socket callback. xterm can still have a parse queued when Find opens.
+  const received = e => { if (typeof e.data !== 'string' || cols !== term.cols || rows !== term.rows) changed(); };
+  ws?.addEventListener('message', received);
+  const parsed = term.onWriteParsed?.(changed);
+  p.dispose = () => { ws?.removeEventListener('message', received); parsed?.dispose(); clearTimeout(p.timer); };
+  findView = view; readFindPage(true);
+}
+function stopFindPages() { findPage?.dispose(); findPage = null; }
+function readFindPage(initial) {
+  const p = findPage;
+  if (!p || p.stale || !stillView(findView)) return;
+  const end = p.first;
+  let first = end, cells = 0;
+  while (first > 0 && end - first < 500) {
+    const width = p.buf.width(first - 1);
+    if (first < end && cells + width > 65536) break;
+    first--; cells += width;
+  }
+  $('find-older').disabled = true; $('find-restart').disabled = initial;
+  $('find-progress').textContent = 'Reading older rows…';
+  const lines = [];
+  let row = first, line = '';
+  function readChunk() {
+    if (findPage !== p || p.stale || !stillView(findView) || !initial && !$('find-dialog').open) return;
+    let budget = 4096;
+    while (row < end && (initial || budget > 0)) {
+      const r = p.buf.line(row);
+      if (row > first && !r.wrapped) { lines.push(line.trimEnd()); line = ''; }
+      line += r.text; budget -= Math.max(1, p.buf.width(row++));
+    }
+    if (row < end) { p.timer = setTimeout(readChunk, 0); return; }
+    lines.push(line.trimEnd()); findText = lines.join('\n'); p.first = first;
+    $('find-scope').textContent = `${p.name}: snapshot of rows ${first + 1}–${end} of ${p.buf.length} retained in this browser.`;
+    $('find-older').disabled = first === 0;
+    $('find-progress').textContent = first === 0 ? 'Reached the oldest retained row.' : '';
+    updateFindHits();
+  }
+  readChunk();
+}
+function openPaneFind(view) {
+  $('find-query').value = ''; startFindPages(view);
+  $('more').focus(); $('find-dialog').showModal();
+}
+function updateFindHits() {
+  const q = $('find-query').value;
+  findHits = []; findIndex = 0;
+  if (q) for (let at = findText.indexOf(q); at !== -1; at = findText.indexOf(q, at + q.length)) findHits.push(at);
+  renderFindHit();
+}
+function renderFindHit() {
+  const q = $('find-query').value, count = findHits.length, ctx = $('find-context');
+  $('find-prev').disabled = $('find-next').disabled = count < 2;
+  $('find-status').textContent = count ? `Match ${findIndex + 1} of ${count}` : (q ? 'No matches' : 'Enter text to search.');
+  ctx.replaceChildren();
+  if (!count) return;
+  const at = findHits[findIndex], end = at + q.length;
+  const before = findText.slice(Math.max(0, at - 100), at).split('\n').pop();
+  const after = findText.slice(end, end + 100).split('\n')[0];
+  ctx.append(before, el('mark', '', q), after);
+}
+function moveFindHit(step) {
+  if (!findHits.length) return;
+  findIndex = (findIndex + step + findHits.length) % findHits.length; renderFindHit();
+}
+$('find-query').oninput = updateFindHits;
+$('find-query').onkeydown = e => {
+  if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); moveFindHit(e.shiftKey ? -1 : 1); }
+};
+$('find-prev').onclick = () => moveFindHit(-1);
+$('find-next').onclick = () => moveFindHit(1);
+$('find-older').onclick = () => readFindPage(false);
+$('find-restart').onclick = () => { if (stillView(findView)) startFindPages(findView); };
+$('find-close').onclick = () => $('find-dialog').close();
+$('find-dialog').onclose = () => {
+  if ($('find-dialog').open) return;
+  stopFindPages(); findView = null; findHits = []; findText = ''; $('find-query').value = '';
+  $('find-progress').textContent = '';
+  $('find-context').replaceChildren(); $('find-status').textContent = ''; $('find-scope').textContent = '';
+};
 function showSettings(anchor) {
   closePop();
   // Return focus to a permanent control, not the menu item that opened the dialog.

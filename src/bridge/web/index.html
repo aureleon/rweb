@@ -91,6 +91,21 @@
   </form>
 </dialog>
 
+<dialog id="find-dialog" aria-labelledby="find-title" aria-describedby="find-scope">
+  <h2 id="find-title">Find in this pane</h2>
+  <p id="find-scope" class="dim"></p>
+  <label for="find-query">Exact text (case-sensitive)</label>
+  <input id="find-query" autocomplete="off" spellcheck="false" autofocus>
+  <p id="find-status" role="status"></p>
+  <pre id="find-context"></pre>
+  <p id="find-progress" role="status"></p>
+  <div class="buttons">
+    <button id="find-older">Search older rows</button><button id="find-restart">Restart at newest rows</button>
+  </div>
+  <div class="buttons">
+    <button id="find-prev">Previous</button><button id="find-next">Next</button><button id="find-close">Close</button>
+  </div>
+</dialog>
 <dialog id="copydlg" aria-labelledby="copy-title">
   <div class="copy-head">
     <h2 id="copy-title">Copy text</h2>

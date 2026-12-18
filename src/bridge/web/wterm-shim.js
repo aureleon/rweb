@@ -140,6 +140,25 @@ window.makeWtermTerminal = async function (host, {fontSize}) {
     setFontPx(px) { if (Math.abs(px - applied) > 0.05) setFont(px); return px; },
     // Width in pixels of the whole grid, for shrink-to-fit.
     screenWidth() { const m = cell(); return m && m.charWidth ? Math.ceil(m.charWidth * wt.cols) : host.scrollWidth; },
+    // Off-screen scrollback rows need not have DOM nodes. Read the same cells as the renderer.
+    findBuffer() {
+      const b = wt.bridge, history = b.getScrollbackCount();
+      return {
+        length: history + b.getRows(),
+        width(row) { return row < history ? b.getScrollbackLineLen(history - 1 - row) : b.getCols(); },
+        line(row) {
+          const back = history - 1 - row, live = row - history;
+          const width = back >= 0 ? b.getScrollbackLineLen(back) : b.getCols();
+          const meta = back >= 0 ? b.getScrollbackRowMetadata(back) : b.getRowMetadata(live);
+          let text = '';
+          for (let col = 0; col < width; col++) {
+            const c = back >= 0 ? b.getScrollbackCell(back, col) : b.getCell(live, col);
+            if (c.width !== 0 && !c.spacerHead) text += c.chars ?? String.fromCodePoint(c.char || 32);
+          }
+          return {text, wrapped: !!meta?.continuesPrevious};
+        },
+      };
+    },
     // Text of the visible rows, for tests.
     screenRows() { return [...host.querySelectorAll('.term-row:not(.term-scrollback-row)')].map(r => r.textContent.replace(/ /g, ' ').replace(/\s+$/, '')); },
     selectionText() { try { return wt.getSelectionText(); } catch { return ''; } },

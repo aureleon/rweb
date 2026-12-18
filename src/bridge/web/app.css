@@ -585,6 +585,10 @@ dialog input, dialog textarea {
   font: 12px/1.35 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
 
+#find-scope { overflow-wrap: anywhere; }
+#find-status { margin: 12px 0 4px; }
+#find-context { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 30vh; overflow: auto; }
+#find-context mark { color: var(--accent-on-solid); background: var(--accent-solid); }
 
 /* Copy view */
 #copydlg { width: 100vw; height: 100%; max-width: none; max-height: none; margin: 0; border-radius: 0; padding: 10px; flex-direction: column; border: 0; background: var(--panel); }
