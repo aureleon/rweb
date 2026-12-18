@@ -492,7 +492,7 @@ that still needs to be resolved waits for local Rex at startup.
 - **Size.** Rex owns the terminal's size, and every client shares it. On a touch screen the page asks Rex
   to fit the terminal to your screen ("Fit Rex to this screen" in Settings); elsewhere it shrinks the
   text to fit instead. **+/−** in Settings changes the text size.
-- **Pane status.** The session list and tab strip use a spinner for **Working**, amber for **Needs input**, red for **Failed**, and green for **Passed** or **Done**. Hover over a pane for its status; screen readers announce it with the pane name. Fold a session to see counts across its panes. **Settings → Workspace → Pane status key** explains the symbols.
+- **Pane status.** The session list and tab strip use a spinner for **Working**, amber for **Needs input**, red for **Failed**, and green for **Passed** or **Done**. Hover over a pane for its status; screen readers announce it with the pane name. Fold a session to see counts across its panes.
   **Done** means the program reported completion. **Passed** requires a confirmed exit code of zero. A nonzero exit code means **Failed**. If no status or result is known, the pane has no job indicator. A quiet terminal is not proof that a job finished.
   rweb uses the exit of the program Rex started in the pane, not every command typed into an interactive shell. It cannot recover an exit it missed while disconnected. To keep a build's result visible, run it as its own pane, for example `rex run --keep-open --label Build -- make check`.
 - **Needs attention.** Select **Needs attention** in the sidebar to see programs that report blocked or error status. A process exit changes its pane indicator, not the program-status notification count.

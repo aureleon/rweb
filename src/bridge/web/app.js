@@ -3122,13 +3122,6 @@ function buildSettings(root) {
   const size = el('output', '', state.fontSize + ' px'); size.id = 'font-now'; sz.append(size);
   button(sz, '+', () => setFontSize(state.fontSize + 1)).setAttribute('aria-label', 'Larger text'); display.append(sz);
 
-  const legend = el('details', 'status-key'); legend.append(el('summary', '', 'Pane status key'));
-  for (const [kind, label] of [['working', 'Working'], ['blocked', 'Needs input'], ['error', 'Failed'], ['done', 'Done or passed']]) {
-    const sample = el('span'), dot = el('span', 'sdot ' + kind); dot.setAttribute('aria-hidden', 'true');
-    sample.append(dot, label); legend.append(sample);
-  }
-  display.append(legend);
-
   const alerts = section('Notifications');
   toggle(alerts, 'Alert sound', () => state.alertSound, () => {
     state.alertSound = !state.alertSound; LS.set('alertSound', state.alertSound);

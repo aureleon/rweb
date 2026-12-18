@@ -26,4 +26,4 @@ owner's machines, tailnet, accounts or private repositories goes here (AGENTS.md
 
 ## Handoff
 
-The local bridge-first stack is being replayed in two phases. This browser commit covers “Refresh the workspace guide and screenshot gallery”. The source snapshot for the finished stack is `791a899`.
+The local bridge-first stack is being replayed in two phases. This browser commit covers “Remove the pane status key from Settings”. The source snapshot for the finished stack is `791a899`.
