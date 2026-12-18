@@ -1410,6 +1410,8 @@ test {
     _ = sys;
     _ = proc;
     _ = win_sec;
+    _ = @import("hosts.zig");
+    _ = @import("host_spec.zig");
     _ = @import("bench.zig");
     _ = @import("peek.zig");
 }

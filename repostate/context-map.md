@@ -26,4 +26,4 @@ owner's machines, tailnet, accounts or private repositories goes here (AGENTS.md
 
 ## Handoff
 
-The local bridge-first stack is being replayed in two phases. This bridge commit covers “Report pane outcomes and folded status”. The source snapshot for the finished stack is `791a899`.
+The local bridge-first stack is being replayed in two phases. This bridge commit covers “Add verified SSH transport for Rex”. The source snapshot for the finished stack is `791a899`.
