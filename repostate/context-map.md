@@ -26,7 +26,7 @@ owner's machines, tailnet, accounts or private repositories goes here (AGENTS.md
 
 ## Handoff
 
-This workspace review checkpoint covers “Simplify the phone header and host picker”.
+This workspace review checkpoint covers “Move phone tabs into the session list”.
 
 **2026-12-16.** The README links to [rterm](https://github.com/lexlapax/rterm), an independent
 Android project. This documentation change on `wt/rterm-sibling` changes no protocol or runtime.

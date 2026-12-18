@@ -502,6 +502,10 @@ term.attachCustomKeyEventHandler(e => {
 // fit the screen (it changes for everyone viewing it). Elsewhere, and when switched off in the menu,
 // Rex's size is kept and wterm shrinks its text to fit instead.
 const COARSE = matchMedia('(pointer: coarse)');
+function isTouchClick(event) {
+  // WebKit can report a synthesized touch click as a mouse event.
+  return event.detail > 0 && (event.pointerType === 'touch' || event.pointerType === 'pen' || COARSE.matches);
+}
 function autoFitOn() { return LS.get('autofit', COARSE.matches) === true && termKind === 'wterm'; }
 let fitTimer = 0, lastFit = '';
 function scheduleFit() {
@@ -1194,7 +1198,7 @@ function showHostUnavailable(name, changed) {
   closePop();
   const message = changed ? 'Host endpoint changed' : 'Host removed';
   showEmpty(message);
-  if (isPhone()) { closeSwitcher(); phoneShow('list'); }
+  if (isPhone()) phoneShow('list');
   notice(name ? (changed ? 'Endpoint changed for ' + name : name + ' was removed') : message);
 }
 function clearView(text) {
@@ -1887,49 +1891,82 @@ function newTab() {
 // The switcher: the session's tabs in a two-column grid, the current one outlined; under it the
 // session's name and a dot per session. Choosing a dot (or swiping the grid) shows that session's tabs.
 const sw = {session: null};
-function openSwitcher() {
-  const info = currentInfo(); if (!info || $('switcher').open) return;
-  if (!history.state?.switcher) history.pushState({rweb: 'term', switcher: true}, '');
-  closePop();
-  sw.session = info.s.id;
-  try { term.blur(); } catch {}
-  $('switcher').showModal();
-  renderSwitcher();
-  const cur = $('sw-grid').querySelector('[aria-current="true"]') || $('sw-close'); cur.focus();
+function switcherSessions() {
+  return state.tree.filter(s => s.blocks.length && sessionOnline(s.id));
 }
-function closeSwitcher() {
+function openSwitcher(touch = false) {
+  const dialog = $('switcher'), trigger = $('list-tabs');
+  if (!isPhone() || phoneScreen() !== 'list' || !available() || dialog.open) return;
+  const sessions = switcherSessions();
+  const session = sessions.find(s => s.id === state.current?.session) ||
+    sessions.find(s => s.host === hostId(browsingHost())) || sessions[0];
+  if (!session) return;
+  if (!history.state?.switcher || history.state.rweb !== 'list') {
+    if (history.state?.rweb !== 'list') history.replaceState({rweb: 'list'}, '');
+    history.pushState({rweb: 'list', switcher: true}, '');
+  }
+  closePop(false);
+  sw.session = session.id;
+  trigger.focus({preventScroll: true});
+  trigger.setAttribute('aria-expanded', 'true');
+  dialog.showModal();
+  renderSwitcher();
+  // Keep the active thumbnail's selection border clear after a tap. Keyboard users land on a card.
+  const current = $('sw-grid').querySelector('[aria-current="true"]') || $('sw-close');
+  (touch ? dialog : current).focus({preventScroll: true});
+}
+function hideSwitcher(touch = false) {
   if (!$('switcher').open) return;
-  $('switcher').close(); clearTimeout(peekTimer); $('ph-title').focus();
+  const trigger = $('list-tabs');
+  $('switcher').close();
+  trigger.setAttribute('aria-expanded', 'false');
+  if (touch && document.activeElement === trigger) trigger.blur();
+  clearTimeout(peekTimer);
+}
+function closeSwitcher(touch = false) {
+  if (!$('switcher').open) return;
+  hideSwitcher(touch);
   if (history.state?.switcher) history.back();
 }
 function renderSwitcher() {
   if (!$('switcher').open) return;
-  const s = state.tree.find(x => x.id === sw.session);
+  const sessions = switcherSessions();
+  const s = sessions.find(x => x.id === sw.session) || sessions[0];
   if (!s) { closeSwitcher(); return; }
+  sw.session = s.id;
   const focused = document.activeElement.dataset.switchTarget;
   const grid = $('sw-grid'); grid.replaceChildren();
   for (const t of K.phoneTabs(s)) {
     const cur = !!state.current && state.current.session === s.id && t.blocks.includes(state.current.block);
     const card = el('button', 'swcard'); card.type = 'button'; card.dataset.switchTarget = t.id;
     const peek = el('div', 'peek'); peek.dataset.session = s.id; peek.dataset.block = t.open; peek.append(el('div', 'ptxt'));
-    const cap = el('div', 'swcap');
-    const tile = el('span', 'tile' + (t.blocks.length > 1 ? ' stack' : ''), K.tileLetter(blockLabel(s, t.open)));
-    tile.setAttribute('aria-hidden', 'true');
-    const text = el('span', 'ptext'); text.append(el('span', 'pname', t.label));
-    if (t.blocks.length > 1) text.append(el('span', 'psub', `${t.blocks.length} panes`));
-    cap.append(tile, text);
-    card.append(peek, cap);
+    peek.setAttribute('aria-hidden', 'true');
+    const caption = el('span', 'sw-caption');
+    let label = t.label?.trim() || 'Terminal';
+    if (t.blocks.length > 1) {
+      label = t.blocks.map((id, i) => blockLabel(s, id)?.trim() || `Pane ${i + 1}`).join(' · ');
+      caption.append(splitTag());
+      card.setAttribute('aria-description', `${t.blocks.length} panes`);
+    }
+    caption.append(el('span', 'pname', label));
+    card.append(peek, caption);
     if (t.blocks.some(b => state.alerts.has(K.alertKey(s.id, b)))) card.classList.add('needs-input');
     if (cur) card.setAttribute('aria-current', 'true');
-    card.onclick = () => { closeSwitcher(); pickTab(s.id, t); };
+    card.onclick = e => {
+      if (!available() || !sessionOnline(s.id)) return notice('Not connected: terminal not opened');
+      // Closing the dialog returns focus to Tabs. Only keyboard picks carry it into the terminal.
+      hideSwitcher(e.detail > 0);
+      pickTab(s.id, t);
+    };
     grid.append(card);
   }
-  $('sw-session').textContent = sessionPath(s);
+  const local = !multiHost() || s.host === hostId(state.hosts[0]);
+  $('sw-session').replaceChildren(hostTypeIcon(local), el('span', '', sessionPath(s)));
   const dots = $('sw-dots'); dots.replaceChildren();
-  state.tree.forEach((x, i) => {
+  sessions.forEach((x, i) => {
     const d = el('button', 'swdot'); d.type = 'button'; d.setAttribute('role', 'tab');
     d.dataset.switchTarget = 'session:' + x.id;
-    d.setAttribute('aria-label', `${sessionPath(x)} (session ${i + 1} of ${state.tree.length})`);
+    d.setAttribute('aria-label', `${sessionPath(x)} (session ${i + 1} of ${sessions.length})`);
     d.setAttribute('aria-selected', String(x.id === s.id));
     d.onclick = () => { sw.session = x.id; renderSwitcher(); };
     dots.append(d);
@@ -1941,7 +1978,8 @@ function renderSwitcher() {
   requestPeeks();
 }
 function switcherStep(dir) {
-  const i = state.tree.findIndex(x => x.id === sw.session), n = state.tree[i + dir];
+  const sessions = switcherSessions();
+  const i = sessions.findIndex(x => x.id === sw.session), n = sessions[i + dir];
   if (n) { sw.session = n.id; renderSwitcher(); }
 }
 // Thumbnails: the last lines of each card's terminal (`peek`), asked for when the switcher shows them
@@ -1969,13 +2007,13 @@ function showPeek(m) {
 // The text sits in a block pinned to the card's bottom: a bare text node in a bottom-justified flex box
 // drew nothing in Mobile Safari (iPhone simulator, 2026-12-05).
 function peekText(p, text) { const t = p.querySelector('.ptxt'); if (t) t.textContent = text; }
-$('ph-title').onclick = () => openSwitcher();
-$('sw-close').onclick = () => closeSwitcher();
+$('list-tabs').onclick = e => openSwitcher(isTouchClick(e));
+$('sw-close').onclick = e => closeSwitcher(isTouchClick(e));
 $('switcher').addEventListener('cancel', e => { e.preventDefault(); closeSwitcher(); });
 $('switcher').addEventListener('keydown', e => {
   if (e.key !== 'Tab') return;
   const buttons = $('switcher').querySelectorAll('button'), first = buttons[0], last = buttons[buttons.length - 1];
-  if (e.shiftKey ? e.target === first : e.target === last) {
+  if (e.target === $('switcher') || (e.shiftKey ? e.target === first : e.target === last)) {
     e.preventDefault(); (e.shiftKey ? last : first).focus();
   }
 });
@@ -2095,6 +2133,7 @@ onSwipe($('sw-grid'), dir => switcherStep(dir));
 
 function updateControls() {
   const target = multiHost() ? browsingHost() : null;
+  $('list-tabs').disabled = !isPhone() || !available() || !switcherSessions().length;
   $('new-session').disabled = !canCreateOn(hostId(target));
   $('new-session').setAttribute('aria-label', target ? 'New session on ' + target.name : 'New session');
   $('new-session').title = $('new-session').disabled ? 'Session creation unavailable' : $('new-session').getAttribute('aria-label');
@@ -2138,6 +2177,7 @@ function openBlock(session, block, restoring, fromAlert) {
 function maybeRestore() {
   if (state.tried || !available()) return;
   state.tried = true;
+  if (isPhone() && history.state?.switcher) openSwitcher();
   const last = tabLast();
   if (!last || state.current) return;
   const exists = state.tree.some(s => s.id === last.session && s.blocks.some(b => b.id === last.block));
@@ -2728,15 +2768,20 @@ function phoneShow(screen) {
 function phoneScreen() { return document.documentElement.dataset.screen || 'list'; }
 function phoneToTerm(restoring) {
   if (phoneScreen() === 'term') return;
-  // A reload keeps history.state, so the entry may already say 'term' (keys.js `phoneTermStep`).
-  const rw = history.state && history.state.rweb;
-  const step = K.phoneTermStep(rw, restoring);
-  if (step === 'replace-push') history.replaceState({rweb: 'list'}, '');
-  // Reopened at load: the list goes under it in the history, as if it had been picked from there.
-  if (step === 'push' && restoring && !rw) history.replaceState({rweb: 'list'}, '');
-  if (step !== 'show') history.pushState({rweb: 'term'}, '');
+  const entry = history.state;
+  if (restoring && entry?.rweb === 'list') return; // Restore the terminal behind Sessions.
+  if (entry?.switcher && entry.rweb === 'list') {
+    // Choosing a tab replaces the overview entry, so Back goes directly to Sessions.
+    hideSwitcher();
+    history.replaceState({rweb: 'term'}, '');
+  } else {
+    // A reload keeps history.state, so the entry may already say 'term'.
+    const rw = entry?.rweb;
+    const step = K.phoneTermStep(rw, restoring);
+    if (step === 'replace-push' || (step === 'push' && !rw)) history.replaceState({rweb: 'list'}, '');
+    if (step !== 'show') history.pushState({rweb: 'term'}, '');
+  }
   phoneShow('term');
-  if (restoring && history.state?.switcher) openSwitcher();
 }
 function phoneBack() {
   if (history.state && history.state.rweb === 'term') history.back();
@@ -2744,9 +2789,11 @@ function phoneBack() {
 }
 addEventListener('popstate', e => {
   if (!isPhone()) return;
-  if (!e.state?.switcher) closeSwitcher();
-  phoneShow(e.state?.rweb === 'term' && state.current ? 'term' : 'list');
-  if (e.state?.switcher && state.current) openSwitcher();
+  if (!e.state?.switcher) hideSwitcher();
+  phoneShow(e.state?.rweb === 'term' && !e.state.switcher && state.current ? 'term' : 'list');
+  // Old pages pushed a terminal over an unmarked Sessions entry.
+  if (!e.state?.rweb) history.replaceState({rweb: 'list'}, '');
+  if (e.state?.switcher) openSwitcher();
 });
 function setViewSetting(v) {
   views.setting = K.normalizeViewSetting(v); LS.set('view', views.setting);
@@ -2793,7 +2840,7 @@ async function createSessionOn(host, trigger, touch) {
 for (const id of ['new-session', 'empty-create']) {
   $(id).onclick = e => {
     const trigger = e.currentTarget;
-    const touch = e.detail > 0 && (e.pointerType === 'touch' || e.pointerType === 'pen' || COARSE.matches);
+    const touch = isTouchClick(e);
     // Explicit focus gives the dialog a stable trigger, including in Safari.
     trigger.focus({preventScroll: true});
     createSessionOn(multiHost() ? hostId(browsingHost()) : null, trigger, touch);

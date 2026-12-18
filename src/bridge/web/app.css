@@ -959,6 +959,9 @@ dialog input, dialog textarea {
   #list-foot .fab:hover { background: var(--control-hover); }
 }
 #list-foot .fab[aria-pressed="true"] { background: var(--accent-container); color: var(--accent); }
+#list-view-actions { display: flex; align-items: center; gap: 2px; }
+#list-foot #list-tabs { display: none; }
+:root[data-view="phone"] #list-foot #list-tabs { display: inline-flex; }
 .pop button.danger { color: var(--bad); }
 :root[data-view="phone"] #scrim { display: none !important; }
 :root[data-view="phone"] #list {
@@ -1065,19 +1068,6 @@ button.prow:active:not(:disabled) { background: var(--control-active); }
 /* ---- the phone view: the terminal screen (V3) ---- */
 #ph-title, #ph-status, #pill, #switcher { display: none; }
 .pop-rule { height: 1px; margin: 4px 6px; background: var(--line-subtle); flex: none; }
-.tile {
-  flex: none;
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
-  display: grid;
-  place-items: center;
-  background: var(--control-active);
-  color: var(--fg);
-  font-weight: 700;
-  font-size: 14px;
-}
-.tile.stack { box-shadow: 3px -3px 0 -1px var(--raised), 4px -4px 0 -1px var(--line); }
 :root[data-view="phone"] #bar { height: 52px; padding: 0 8px; gap: 6px; border-bottom: 1px solid var(--hairline); background: var(--paper); }
 :root[data-view="phone"] #crumb, :root[data-view="phone"] #dot, :root[data-view="phone"] #ports,
 :root[data-view="phone"] #tabsel, :root[data-view="phone"] #tabrow { display: none !important; }
@@ -1092,12 +1082,11 @@ button.prow:active:not(:disabled) { background: var(--control-active); }
 :root[data-view="phone"] #more { min-height: 44px; }
 :root[data-view="phone"] #ph-title {
   display: flex; align-items: center; flex: 1; min-width: 0;
-  padding: 0; border: 0; background: transparent; text-align: left; min-height: 44px;
+  min-height: 44px;
 }
 #ph-text { display: flex; flex-direction: column; min-width: 0; }
 #ph-tab { font-size: 16px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #ph-ses { font-size: 12px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#ph-ses:not(:empty)::after { content: ""; display: inline-block; width: 5px; height: 5px; margin: 0 2px 3px 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
 :root[data-view="phone"] #view { background: var(--term-bg); }
 :root[data-view="phone"] #pane { margin: 0; padding: 0; border: 0; border-radius: 0; box-shadow: none; }
 :root[data-view="phone"] #pill:not([hidden]) {
@@ -1126,6 +1115,7 @@ button.prow:active:not(:disabled) { background: var(--control-active); }
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
 #sw-head { display: flex; justify-content: flex-end; padding: 8px 16px 0; flex: none; }
+#switcher:focus { outline: none; }
 #switcher .fab { font-size: 16px; }
 #sw-grid {
   flex: 1; min-height: 0; overflow-y: auto; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 12px;
@@ -1143,12 +1133,15 @@ button.prow:active:not(:disabled) { background: var(--control-active); }
 .swcard .peek .ptxt { position: absolute; left: 6px; right: 6px; bottom: 6px; white-space: pre; overflow: hidden; }   /* the newest lines at the bottom, as on screen */
 .swcard[aria-current="true"] .peek { border-color: var(--accent); }
 .swcard.needs-input .peek { border-color: var(--warn); }
-.swcap { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.swcap .ptext { display: flex; flex-direction: column; min-width: 0; }
-.swcap .pname { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.swcap .psub { font-size: 12px; color: var(--dim); }
+.sw-caption { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.sw-caption .pname { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sw-caption .split-tag { flex: none; padding: 0; }
 #sw-foot { flex: none; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 10px 12px 14px; }
-#sw-session { max-width: 100%; overflow-wrap: anywhere; text-align: center; font-size: 22px; letter-spacing: -.035em; font-weight: 620; }
+#sw-session {
+  display: flex; align-items: center; gap: 7px; max-width: 100%;
+  overflow-wrap: anywhere; text-align: center; font-size: 22px; letter-spacing: -.035em; font-weight: 620;
+}
+#sw-session .host-source-icon { width: 18px; height: 18px; }
 #sw-dots { display: flex; gap: 2px; max-width: 100%; overflow-x: auto; }
 .swdot { flex: none; width: 44px; height: 44px; min-height: 0; padding: 0; border: 0; background: transparent; position: relative; }
 .swdot::after { content: ""; position: absolute; inset: 18px; border-radius: 50%; background: var(--dim-2); }
