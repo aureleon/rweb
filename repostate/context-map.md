@@ -26,6 +26,8 @@ owner's machines, tailnet, accounts or private repositories goes here (AGENTS.md
 
 ## Handoff
 
+This branch hosts the synthetic screenshots for the bridge, workspace, and terminal reviews.
+
 This terminal controls review checkpoint covers “Refine the phone key tray”. The terminal control tests passed in Chromium and WebKit. Tab and Return also passed in Safari on the iPhone 17e simulator.
 
 **2026-12-16.** The README links to [rterm](https://github.com/lexlapax/rterm), an independent
