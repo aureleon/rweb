@@ -19,7 +19,13 @@ test('modifiers are joined in Rex order', () => {
 
 test('key objects carry what client.key needs', () => {
   const k = K.keyObject('key_c', {ctrl: true}, 'press', '');
-  assert.deepEqual(k, {key: 'key_c', mods: 'ctrl', consumed_mods: '', text: '', unshifted_codepoint: 0, composing: false, action: 'press'});
+  assert.deepEqual(k, {key: 'key_c', mods: 'ctrl', consumed_mods: '', text: '', unshifted_codepoint: 99, composing: false, action: 'press'});
+  assert.equal(K.keyObject('space', {ctrl: true}, 'press', '').unshifted_codepoint, 32);
+  assert.equal(K.keyObject('digit_1', {ctrl: true}, 'press', '').unshifted_codepoint, 49);
+  assert.equal(K.keyObject('minus', {ctrl: true}, 'press', '').unshifted_codepoint, 45);
+  assert.equal(K.keyObject('enter', {ctrl: true}, 'press', '').unshifted_codepoint, 0);
+  assert.equal(K.keyObject(K.snake('BracketLeft'), {ctrl: true}, 'press', '').unshifted_codepoint, 91);
+  assert.equal(K.keyObject('key_q', {ctrl: true}, 'press', '', 'a').unshifted_codepoint, 97);
   const s = K.keyObject('key_a', {shift: true}, 'press', 'A');
   assert.equal(s.consumed_mods, 'shift');
   assert.equal(s.unshifted_codepoint, 97);

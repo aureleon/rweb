@@ -26,7 +26,7 @@ owner's machines, tailnet, accounts or private repositories goes here (AGENTS.md
 
 ## Handoff
 
-This checkpoint in the bridge and browser integration review covers “Persist and retire managed Rex hosts”.
+This checkpoint in the bridge and browser integration review covers “Improve terminal navigation and split interaction”.
 
 **2026-12-16.** The README links to [rterm](https://github.com/lexlapax/rterm), an independent
 Android project. This documentation change on `wt/rterm-sibling` changes no protocol or runtime.

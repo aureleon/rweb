@@ -290,6 +290,14 @@ sequenceDiagram
   opening, and pasted text strips C0 controls (except Tab/LF/CR), DEL, C1 controls, and BiDi overrides in
   both browser and bridge.
 
+## Browser views and pane state
+
+The session tree identifies Rex sessions, windows, and panes. The sidebar and tab strip use the same window membership to group tiled terminals. Floating terminals keep separate rows. Dropping a tab on a pane edge moves the existing pane. Reordering tabs changes window order. Neither operation creates a terminal.
+
+The focused pane uses the main WebSocket. With wterm and enough space, tablet and desktop views open output-only sockets for the other visible terminals. A paused secondary pane keeps its last output until a fresh redraw arrives. Behind an SSH tunnel, reconnecting it requires a user action. The phone uses the main terminal and a switcher instead of extra live panes.
+
+The browser keeps its last terminal and device preferences, including the host alias, in `localStorage`. The alias is a display label, not an address or access rule.
+
 ## Input, from the browser to Rex
 
 ```mermaid
@@ -316,7 +324,8 @@ Browser to rweb: `pane` (secondary read-only pane socket), `tree`, `open`, `clos
 logged only with `--debug-input`). rweb to browser: `tree` (including per-window splits, panes, and floating
 `layers`), `opened`, `theme`, `exited`, `closed`, `alert` (waiting-for-input, bell and OSC 9/777 notifications
 across all sessions via `event_scope: "all"` and `alert.zig`, sanitized and rate-limited per terminal and
-hub-wide), `mode` (what this page may do, `version`, this rweb's, and `update`, a newer release), `rex` (Rex
+hub-wide),
+`mode` (what this page may do, `version`, this rweb's, and `update`, a newer release), `rex` (Rex
 up or down), `info`, `text`, `clip`, `peek`, `ls`, `xfer`, `notice`, `error`, `pong`; a resize reaches the
 page as a fresh redraw. Every message is bounded and validated; the full list is at the top of
 `src/bridge/protocol.zig`.
@@ -347,7 +356,8 @@ page as a fresh redraw. Every message is bounded and validated; the full list is
 
 ## Further reading (in the source repository)
 
-- [PLAN.md](PLAN.md): goal, decisions, constraints, phases.
+- [Using the page](user-guide.md#9-using-the-page): session search, split controls, keyboard shortcuts, and connection status.
+- [PLAN.md](PLAN.md): original goal, decisions, constraints, and phases.
 - [windows.md](windows.md): native Windows architecture, NTFS security, packaging, and live verification.
 - [phase0-result.md](phase0-result.md): the proof that a browser can show a live Rex terminal correctly.
 - [design-research.md](design-research.md), [rex-web-research.md](rex-web-research.md): the evidence behind the design.
