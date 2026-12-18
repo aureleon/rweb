@@ -591,10 +591,38 @@ dialog {
   box-shadow: 0 16px 40px var(--shadow);
 }
 dialog::backdrop { background: var(--scrim); }
-#settings-dialog { width: min(620px, 94vw); max-height: min(740px, 88%); padding: 0; }
-#settings-dialog[open] { display: flex; flex-direction: column; }
-#settings-dialog header { flex: none; display: flex; align-items: center; justify-content: space-between; padding: 16px 20px; border-bottom: 1px solid var(--hairline); }
-#settings-dialog h2 { margin: 0; font-size: 20px; letter-spacing: -.03em; }
+#settings-dialog { width: min(620px, 94vw); }
+#hosts-dialog { width: min(520px, 94vw); }
+:is(#settings-dialog, #hosts-dialog) { max-height: min(740px, 88%); padding: 0; }
+:is(#settings-dialog, #hosts-dialog)[open] { display: flex; flex-direction: column; }
+:is(#settings-dialog, #hosts-dialog) header { flex: none; display: flex; align-items: center; justify-content: space-between; padding: 16px 20px; border-bottom: 1px solid var(--hairline); }
+:is(#settings-dialog, #hosts-dialog) h2 { margin: 0; font-size: 20px; letter-spacing: -.03em; }
+.host-manager-body { overflow: auto; padding: 8px 20px 18px; }
+#hosts-list { list-style: none; padding: 0; margin: 0; }
+#hosts-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 46px; padding: 6px 0; border-bottom: 1px solid var(--hairline); }
+.host-manager-name { display: flex; align-items: center; min-width: 0; gap: 8px; overflow-wrap: anywhere; }
+.host-manager-name > .dot { margin: 0; }
+.host-manager-name > .dot.offline { background: transparent; border: 1px solid var(--dim); }
+.host-source-icon { width: 14px; height: 14px; flex: none; color: var(--dim); fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+#hosts-dialog .rail-action {
+  display: grid; place-items: center; flex: none;
+  width: var(--rail-action-size); height: var(--rail-action-size); min-height: 0;
+  padding: 0; border: 1px solid transparent; background: transparent; color: var(--dim);
+  border-radius: 50%;
+}
+#hosts-dialog .rail-action svg {
+  width: 16px; height: 16px; fill: none; stroke: currentColor;
+  stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round;
+}
+#hosts-dialog .rail-action:hover:not(:disabled) { color: var(--fg); }
+.host-manager-actions { --rail-action-size: 28px; display: flex; flex: none; gap: 2px; }
+:root[data-view="phone"] .host-manager-actions { --rail-action-size: 44px; }
+#hosts-form h3 { margin: 15px 0 8px; font-size: 14px; }
+#hosts-fields { min-width: 0; margin: 0; padding: 0; border: 0; }
+#hosts-fields input + label { margin-top: 9px; }
+#hosts-note, #hosts-empty { margin: 8px 0 0; }
+#hosts-result { margin: 8px 0 0; }
+#hosts-result:empty { margin: 0; }
 .status-key { padding: 6px 10px; font-size: 12px; color: var(--dim); }
 .status-key summary { cursor: pointer; }
 .status-key > span { display: inline-flex; align-items: center; margin: 6px 12px 0 0; }
@@ -611,8 +639,12 @@ dialog::backdrop { background: var(--scrim); }
 .settings-group > button[aria-pressed]::after { content: ""; flex: none; margin-left: auto; width: 26px; height: 16px; border: 1px solid var(--dim); border-radius: 99px; background: radial-gradient(circle at 7px center, var(--dim) 4px, transparent 5px); }
 .settings-group > button[aria-pressed="true"]::after { background: radial-gradient(circle at 19px center, var(--term-bg) 4px, transparent 5px) var(--fg); border-color: var(--fg); }
 .settings-group > button .hint { color: var(--dim); margin-left: auto; }
-@media (pointer: coarse) { .settings-group > button { min-height: 44px; } }
-:root[data-view="phone"] #settings-dialog { width: 100%; max-width: none; max-height: 85%; margin: auto 0 0; padding-bottom: env(safe-area-inset-bottom); border-radius: 18px 18px 0 0; }
+@media (pointer: coarse) {
+  .settings-group > button, #hosts-dialog button { min-height: 44px; }
+  #hosts-list li { min-height: 57px; }
+  .host-manager-actions { --rail-action-size: 44px; }
+}
+:root[data-view="phone"] :is(#settings-dialog, #hosts-dialog) { width: 100%; max-width: none; max-height: 85%; margin: auto 0 0; padding-bottom: env(safe-area-inset-bottom); border-radius: 18px 18px 0 0; }
 dialog h2 { margin: 0 0 6px; font-size: 16px; font-weight: 600; }
 dialog p { margin: 0 0 12px; }
 dialog label { display: block; margin-bottom: 4px; font-size: 12px; color: var(--dim); }

@@ -30,6 +30,9 @@ const state = {
   tree: [], current: null,               // {session, block}
   browseHost: null,
   hosts: [],                             // [{name, id?, down}] of the Rex servers behind the tree, local first
+  manageHosts: false,
+  hostRequest: null,
+  hostEdit: null,
   opened: false,                          // the bridge confirmed it shows `current` (see `ready`)
   openedFromAlert: false,                 // true when switched via an alert toast (wait for `opened`, no auto-focus)
   cols: 80, rows: 24, historyRows: 0,
@@ -191,8 +194,10 @@ for (const id of ['crumb-logo', 'list-logo']) {
 
 // Nothing goes out on a token-mode connection before its first message showed it is rweb (`connect`).
 const writes = new Set(['in', 'key', 'paste', 'fit', 'term_action', 'ul', 'new_session', 'new_terminal', 'rename_session', 'rename_block', 'destroy_session', 'close_block', 'focus_block', 'focus_window', 'split', 'resize_split', 'size_pane', 'move_pane', 'swap_panes', 'move_tab', 'float', 'float_new', 'layer', 'place_layer']);
-function available() { return state.ws?.readyState === 1 && state.linkChecked && link.healthy && state.rexUp === true; }
+function bridgeAvailable() { return state.ws?.readyState === 1 && state.linkChecked && link.healthy; }
+function available() { return bridgeAvailable() && state.rexUp === true; }
 function canManage() { return available() && !state.observe; }
+function canEditHosts() { return state.manageHosts && bridgeAvailable() && !state.observe && !state.locked; }
 function hostId(host) { return host?.id ?? host?.name; }
 function hostById(id) { return id == null ? undefined : state.hosts.find(host => hostId(host) === id); }
 function hostLabel(id) { return hostById(id)?.name || id; }
@@ -913,6 +918,8 @@ function connect() {
   stopRetry();
   const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${location.pathname.replace(/[^/]*$/, '')}ws${location.search}`);
   state.ws = ws; ws.binaryType = 'arraybuffer'; state.firstCreate = null; state.rexUp = false; state.haveTree = false;
+  state.manageHosts = false;
+  interruptHostRequest();
   // A new connection invalidates anything that was waiting on the previous one (paste, dialogs,
   // copy/clip replies, pending terminal creation, alerts, downloads and unstarted uploads).
   // An upload PUT already in flight (`xf.xhr`) stays running so the bridge can finish saving it.
@@ -933,7 +940,7 @@ function connect() {
   };
   ws.onclose = () => {
     if (!mine()) return;
-    link.healthy = false; handleUploadSocketClose(); renderStatus();
+    link.healthy = false; interruptHostRequest(); handleUploadSocketClose(); renderStatus();
     dropped(state.retry);
   };
   ws.onmessage = ev => {
@@ -968,11 +975,13 @@ function handleMessage(m) {
       state.tokenMode = K.tokenModeFrom(state.tokenMode, m);
       setDebug(K.debugOn(dbgAsked, m));
       state.canDownload = !!m.download; state.canUpload = !!m.upload;
+      state.manageHosts = m.manage_hosts === true;
       if (m.observe && !state.observe) stopUploadsForObserve();
       state.observe = m.observe; state.locked = m.locked; state.rexUp = m.rex_up;
       state.update = K.updateVersion(m); state.version = K.pageVersion(m);
       renderUpdate(); updateControls(); renderStatus(); renderSplit();
       break;
+    case 'host_result': finishHostRequest(m); break;
     case 'rex': state.rexUp = m.up; if (!m.up) clearAllAlerts(); renderStatus(); if (m.up) retryOpenNow(); break;
     case 'tree': {
       state.haveTree = true;
@@ -984,10 +993,12 @@ function handleMessage(m) {
       if (state.browseHost && !hostById(state.browseHost)) state.browseHost = null;
       const selected = hostById(selectedHost);
       if (previousHost && previousHost !== previousLocal && !selected) {
-        showHostUnavailable(previousHost.name, false);
+        const edit = state.hostRequest;
+        showHostUnavailable(previousHost.name, edit?.action === 'edit' && edit.host === selectedHost && edit.endpointChanged);
       } else if (multiHost() && selected?.down) {
         closePop(); clearView('Sessions unavailable'); notice(selected.name + ' is offline');
       }
+      renderManagedHosts();
       renderAll(); maybeRestore();
       // Thumbnails and pane sizes of terminals that are gone are dropped, so neither grows without bound.
       for (const k of [...peeks.keys()]) { let sb = null; try { sb = JSON.parse(k); } catch {} if (!Array.isArray(sb) || !knownInTree(sb[0], sb[1])) peeks.delete(k); }
@@ -1104,6 +1115,10 @@ function onError(m) {
   // The bridge closes the connection after this one; the page reconnects as usual (in token mode,
   // on a tap: see `dropped`).
   if (f === 'message') { notice(`Not sent: the message was ${msg}`); return; }
+  if (typeof f === 'string' && f.startsWith('host_')) {
+    finishHostRequest({action: f.slice(5), error: msg});
+    return;
+  }
   switch (f) {
     case 'rate':                                     // an older bridge: it could be any of these
       ulRefused(msg, true); state.pendingNew = null; xf.dlPending = 0; lastFit = ''; $('xf-list').setAttribute('aria-busy', 'false');
@@ -1973,11 +1988,13 @@ function updateControls() {
   $('new-session').setAttribute('aria-label', target ? 'New session on ' + target.name : 'New session');
   $('new-session').title = $('new-session').disabled ? 'Session creation unavailable' : $('new-session').getAttribute('aria-label');
   $('tab-add').disabled = $('pill-add').disabled = !canManage() || !sessionOnline(state.current?.session);
-  { const eye = $('list-eye'); eye.setAttribute('aria-pressed', String(state.observe)); eye.disabled = state.locked || !available(); eye.title = state.locked ? 'View only (locked by the server)' : 'View only'; }
+  const canToggleObserve = !state.locked && (available() || (state.manageHosts && bridgeAvailable()));
+  { const eye = $('list-eye'); eye.setAttribute('aria-pressed', String(state.observe)); eye.disabled = !canToggleObserve; eye.title = state.locked ? 'View only (locked by the server)' : 'View only'; }
   $('menu').setAttribute('aria-expanded', String($('list').classList.contains('open')));
   const fit = $('pop-fit'); if (fit) fit.disabled = !ready() || !canManage();
-  const ro = $('pop-ro'); if (ro) { ro.setAttribute('aria-pressed', String(state.observe)); ro.disabled = state.locked || !available(); ro.textContent = state.locked ? 'View only (locked by the server)' : 'View only'; }
+  const ro = $('pop-ro'); if (ro) { ro.setAttribute('aria-pressed', String(state.observe)); ro.disabled = !canToggleObserve; ro.textContent = state.locked ? 'View only (locked by the server)' : 'View only'; }
   const hi = $('pop-hist'); if (hi) hi.disabled = !ready() || state.historyRows === 0;
+  updateHostControls();
 }
 
 // `restoring`: reopening the terminal this device had open (see `openRetry`), not the person's choice.
@@ -2953,6 +2970,7 @@ function buildSettings(root) {
     input.value = state.hostAlias; renderHost(); updateTitleAndAlertDots();
   };
   name.append(input); connection.append(name);
+  button(connection, 'Manage hosts…', showHostManager, 'manage-hosts');
   button(connection, 'Reconnect', () => { $('settings-dialog').close(); reconnectNow(); });
   const href = $('crumb-home').href;
   if (state.update) button(connection, `rweb ${state.update} is available`, () => window.open(K.releaseUrl(href, state.update), '_blank', 'noopener,noreferrer'), 'pop-update');
@@ -2961,6 +2979,230 @@ function buildSettings(root) {
   updateControls();
 }
 // ---- SSH host management (authenticated bridge, independent of the Rex connection) ----
+const railActionPaths = {
+  add: 'M10 4v12M4 10h12',
+  rename: 'm12.5 4.5 3 3M4 16l3.7-.8 8.8-8.8a2.1 2.1 0 0 0-3-3l-8.8 8.8L4 16Z',
+  close: 'M4 5.5h12M7.5 5.5V3h5v2.5m2.5 0-.7 10a1.5 1.5 0 0 1-1.5 1.5H7.2a1.5 1.5 0 0 1-1.5-1.5L5 5.5M8.5 8.5v5m3-5v5',
+};
+function railIconButton(action, label) {
+  const button = el('button', 'rail-action');
+  button.type = 'button';
+  button.setAttribute('aria-label', label);
+  button.title = label;
+  const ns = 'http://www.w3.org/2000/svg';
+  const icon = document.createElementNS(ns, 'svg'), path = document.createElementNS(ns, 'path');
+  icon.setAttribute('viewBox', '0 0 20 20');
+  icon.setAttribute('aria-hidden', 'true');
+  path.setAttribute('d', railActionPaths[action]);
+  icon.append(path); button.append(icon);
+  return button;
+}
+function hostTypeIcon(local) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const icon = document.createElementNS(ns, 'svg'), path = document.createElementNS(ns, 'path');
+  const title = document.createElementNS(ns, 'title');
+  const label = local ? 'Local Rex' : 'Remote host';
+  icon.classList.add('host-source-icon');
+  icon.setAttribute('viewBox', '0 0 20 20');
+  icon.setAttribute('role', 'img');
+  icon.setAttribute('aria-label', label);
+  title.textContent = label;
+  path.setAttribute('d', local
+    ? 'M3.5 4.5h13v9h-13zM10 13.5v3m-3 0h6'
+    : 'M3.5 4.5h13v5h-13zM3.5 11.5h13v5h-13zM6.5 7h1m-1 7h1');
+  icon.append(title, path);
+  return icon;
+}
+function showHostManager() {
+  if (!state.manageHosts || !bridgeAvailable()) return;
+  $('manage-hosts').focus();
+  $('hosts-dialog').showModal();
+  renderManagedHosts();
+}
+$('hosts-done').onclick = () => $('hosts-dialog').close();
+$('hosts-dialog').addEventListener('close', () => {
+  if ($('hosts-dialog').open) return;
+  if (state.hostRequest?.action === 'info') state.hostRequest.discard = true;
+  resetHostEdit();
+});
+
+function updateHostControls() {
+  const entry = $('manage-hosts');
+  if (entry) {
+    entry.hidden = !state.manageHosts;
+    entry.disabled = !bridgeAvailable();
+  }
+  if (!$('hosts-dialog').open) return;
+  const writable = canEditHosts() && !state.hostRequest;
+  $('hosts-fields').disabled = !writable;
+  $('hosts-submit').disabled = !writable;
+  $('hosts-cancel').disabled = !!state.hostRequest;
+  for (const button of $('hosts-list').querySelectorAll('button')) button.disabled = !writable || !!state.hostEdit;
+  const note = !bridgeAvailable() ? 'Reconnect to manage hosts.'
+    : !state.manageHosts ? 'Host management is unavailable.'
+    : state.observe || state.locked ? 'View only is on.' : '';
+  $('hosts-note').textContent = note;
+  $('hosts-note').hidden = !note;
+}
+function renderManagedHosts() {
+  if (!$('hosts-dialog').open) return;
+  const list = $('hosts-list');
+  const focused = list.contains(document.activeElement) ? document.activeElement.dataset : null;
+  const rows = state.hosts.map((host, i) => {
+    const row = el('li');
+    const name = el('span', 'host-manager-name');
+    const dot = el('span', host.down ? 'dot offline' : 'dot good');
+    const status = host.down ? 'Offline' : 'Connected';
+    dot.setAttribute('role', 'img');
+    dot.setAttribute('aria-label', status);
+    dot.title = status;
+    name.append(dot, hostTypeIcon(i === 0), el('strong', '', host.name));
+    row.append(name);
+    if (i > 0) {
+      const id = hostId(host), actions = el('div', 'host-manager-actions');
+      const edit = hostAction(id, 'edit', 'rename', 'Edit ' + host.name, () => sendHostRequest('info', {host: id}));
+      const remove = hostAction(id, 'remove', 'close', 'Remove ' + host.name, () => confirmHostRemoval(id));
+      actions.append(edit, remove);
+      row.append(actions);
+    }
+    return row;
+  });
+  list.replaceChildren(...rows);
+  $('hosts-empty').hidden = !!rows.length;
+  if (state.hostEdit && !state.hostRequest && !hostById(state.hostEdit.host)) {
+    resetHostEdit();
+    $('hosts-result').textContent = 'That remote host is no longer listed.';
+    $('hosts-done').focus({preventScroll: true});
+  }
+  updateHostControls();
+  if (focused?.hostId) focusHostAction(focused.hostId, focused.hostAction, true);
+}
+function hostAction(id, action, icon, label, run) {
+  const button = railIconButton(icon, label);
+  button.dataset.hostId = id;
+  button.dataset.hostAction = action;
+  button.onclick = () => {
+    // WebKit does not focus a button when clicked. Focus it before a dialog can open.
+    button.focus({preventScroll: true});
+    run();
+  };
+  return button;
+}
+function focusHostAction(id, action = 'edit', preventScroll = false) {
+  if (!$('hosts-dialog').open) return;
+  const button = [...$('hosts-list').querySelectorAll('button:enabled')].find(
+    item => item.dataset.hostId === id && item.dataset.hostAction === action);
+  (button || $('hosts-done')).focus({preventScroll});
+}
+async function confirmHostRemoval(id) {
+  const host = hostById(id);
+  if (!host || host === state.hosts[0] || !canEditHosts() || state.hostRequest) return;
+  const confirmed = await confirmAction({
+    title: 'Remove remote host?',
+    message: `Remove ${host.name} from this bridge? Its Rex sessions keep running.`,
+    ok: 'Remove host',
+    mutates: false,
+  });
+  const current = hostById(id);
+  if (confirmed && current && current !== state.hosts[0]) sendHostRequest('remove', {host: id});
+}
+$('hosts-form').onsubmit = e => {
+  e.preventDefault();
+  const edit = state.hostEdit;
+  const name = $('host-name').value.trim(), value = $('host-endpoint').value, endpoint = value.trim();
+  if (!name || (!endpoint && (!edit || value !== edit.endpoint))) {
+    $('hosts-result').textContent = 'Enter a name and an SSH endpoint.';
+    return;
+  }
+  if (edit) {
+    sendHostRequest('edit', {host: edit.host, name, ...(value !== edit.endpoint && {endpoint})});
+    return;
+  }
+  sendHostRequest('add', {name, endpoint});
+};
+$('hosts-cancel').onclick = () => {
+  const id = state.hostEdit?.host;
+  resetHostEdit();
+  $('hosts-result').textContent = '';
+  updateHostControls();
+  focusHostAction(id);
+};
+function setHostForm(editing) {
+  $('hosts-form-title').textContent = editing ? 'Edit host' : 'Add an SSH host';
+  $('host-endpoint-label').textContent = editing ? 'Endpoint' : 'SSH endpoint';
+  $('hosts-submit').textContent = editing ? 'Save changes' : 'Add host';
+  $('hosts-cancel').hidden = !editing;
+}
+function startHostEdit(result) {
+  const name = $('host-name'), endpoint = $('host-endpoint');
+  const draft = {name: name.value, endpoint: endpoint.value};
+  name.value = result.name;
+  endpoint.value = typeof result.endpoint === 'string' ? result.endpoint : '';
+  state.hostEdit = {host: result.host, endpoint: endpoint.value, draft};
+  setHostForm(true);
+  endpoint.required = endpoint.value !== '';
+  if (!endpoint.required) endpoint.placeholder = 'Leave blank to keep the current endpoint';
+}
+function resetHostEdit() {
+  if (!state.hostEdit) return;
+  $('host-name').value = state.hostEdit.draft.name;
+  $('host-endpoint').value = state.hostEdit.draft.endpoint;
+  $('host-endpoint').required = true;
+  $('host-endpoint').placeholder = 'ssh://user@example.com';
+  state.hostEdit = null;
+  setHostForm(false);
+}
+function sendHostRequest(action, fields) {
+  if (state.hostRequest || !send({t: 'host_' + action, ...fields})) return;
+  state.hostRequest = {action, host: fields.host, endpointChanged: action === 'edit' && fields.endpoint !== undefined};
+  $('hosts-result').textContent = action === 'info' ? 'Loading host…' : action === 'remove' ? 'Removing host…' : 'Saving host…';
+  updateHostControls();
+}
+function finishHostRequest(result) {
+  const request = state.hostRequest;
+  if (!request || request.action !== result.action) return;
+  const {action, host} = request;
+  if (action !== 'edit' && host && result.host && host !== result.host) return;
+  state.hostRequest = null;
+  let message = result.error ? K.cleanAlertText(result.error, 160) : '';
+  if (!result.error) {
+    if (action === 'info') {
+      if (request.discard) {
+        message = '';
+      } else if ($('hosts-dialog').open && canEditHosts() && hostById(host) && typeof result.name === 'string') {
+        startHostEdit({...result, host});
+      } else {
+        message = 'Host details are unavailable.';
+      }
+    } else if (action === 'edit') {
+      resetHostEdit();
+      message = 'Host updated.';
+    } else if (action === 'add') {
+      $('hosts-form').reset();
+      message = 'Host saved.';
+    } else if (action === 'remove') {
+      message = 'Host removed.';
+    }
+  }
+  $('hosts-result').textContent = message;
+  updateHostControls();
+  if (action === 'info' && state.hostEdit) {
+    $('hosts-form').scrollIntoView({block: 'nearest'});
+    const focus = isPhone() ? $('hosts-form-title') : $('host-name');
+    focus.focus({preventScroll: true});
+    if (!isPhone()) focus.select();
+  } else if ((action === 'info' && !request.discard) || (action === 'edit' && !result.error)) {
+    focusHostAction(result.host || host);
+  }
+}
+function interruptHostRequest() {
+  if (!state.hostRequest) return;
+  const read = state.hostRequest.action === 'info';
+  state.hostRequest = null;
+  $('hosts-result').textContent = read ? 'Connection lost. Reconnect to load host details.'
+    : 'Connection lost. Reconnect to check whether the change was saved.';
+}
+
 $('tab-menu').onclick = () => openPop($('tab-menu'), pop => {
   const info = currentInfo(); if (!info) return; const {s, b} = info;
   const {w, p} = currentPaneInWindow(s, b.id);
