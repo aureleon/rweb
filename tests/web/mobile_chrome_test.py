@@ -36,7 +36,8 @@ class MobileChromeTest(fixture.WorkspaceFixture):
         expect(self.loc('#ph-ses')).to_have_text('Workbench')
         expect(self.loc('.phone-context')).not_to_contain_text('Editor and Watcher tools')
         expect(self.loc('#dot')).to_be_hidden()
-        phone_status = self.loc('#ph-status')
+        phone_status = self.loc('#ph-tab + #ph-status')
+        expect(phone_status).to_have_count(1)
         self.feed(t='attention', items=[], statuses=[
             {'session': 'studio:s1', 'block': 'b3', 'state': 'failed', 'exit_code': 1},
         ])
@@ -49,10 +50,18 @@ class MobileChromeTest(fixture.WorkspaceFixture):
         ])
         expect(phone_status.locator('.sdot.working')).to_be_visible()
         expect(phone_status).to_have_accessible_name('Working')
+        name, status = self.loc('#ph-tab').bounding_box(), phone_status.bounding_box()
+        self.assertAlmostEqual(status['x'] - name['x'] - name['width'], 6, delta=1)
+        self.assertAlmostEqual(status['y'] + status['height'] / 2, name['y'] + name['height'] / 2, delta=1)
         if self.page.locator('#notice').is_visible():
             expect(self.loc('#notice')).to_be_hidden(timeout=8000)
         self.shot('phone-pane-status-header')
+        picker = self.loc('#pane-picker')
+        picker.tap()
+        expect(self.loc('#pop')).to_be_visible()
         self.feed(t='rex', up=False)
+        expect(self.loc('#pop')).to_be_hidden()
+        expect(picker).to_be_disabled()
         expect(phone_status).to_be_hidden()
         expect(self.loc('#banner')).to_contain_text('Rex is not reachable')
 
