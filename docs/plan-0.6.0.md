@@ -1,5 +1,7 @@
 # Plan for 0.6.0 (2026-12-06)
 
+This file records the 0.6.0 release plan. For the current pane controls and file picker, see the [user guide](user-guide.md#9-using-the-page).
+
 The owner's scope (2026-12-06), from the open items in [PLAN.md](PLAN.md):
 
 - **Load and stress testing: dropped.** rweb is a personal tool for one or two people; it is not a

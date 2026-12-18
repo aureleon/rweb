@@ -6,15 +6,19 @@ the Rex API revisions it speaks.
 
 ## Unreleased
 
-- On Linux and macOS, enable `--enable-host-management` to add SSH hosts in **Settings → Connection**. Use the pencil and trash buttons to edit or remove any remote host. Changes persist across bridge restarts.
+- On Linux and macOS, enable `--enable-host-management` to add SSH hosts in **Settings → Connection**. Use the same pencil and trash icons as Sessions to edit or remove any remote host. Changes persist across bridge restarts.
 
-- Configure verified Rex hosts with `--rex-host`. The picker switches the sessions shown in the sidebar. Terminal operations and downloads follow the owning host.
+- Desktop and tablet show the session name and host above a framed console. On phone, each session has one group in the list and the terminal uses the full width.
+- Session rows have a **+** button to add a terminal. Desktop rows expose pencil and trash buttons on hover or keyboard focus. On phone and tablet, **Edit** shows pencil and trash buttons on every visible session and terminal row.
+- The sidebar shows one host’s sessions at a time. Use the host picker to browse other machines without changing the open terminal. Search and attention results include their host. Host-specific creation, pane selection, status, reconnect, and downloads stay on that host. Select a saved SSH host with `--rex-host NAME=@LABEL`. Plain network listeners and direct HTTPS Rex endpoints are not supported by the outbound connector.
 
+- Pane indicators distinguish working, waiting for input, failed, and completed jobs in the session list and tab strip. Folded sessions show counts. A reported completion is labeled Done, not Passed without a confirmed exit code.
+
+- The session list groups tiled panes by Rex window on desktop and phone. Search by session, window, or pane name. Drag a tab to a pane edge to split it, or to a window boundary to reorder windows.
 - **Needs attention** shows outstanding blocked and failed panes, including current status read after startup or reconnect. Bells and transient notifications do not count as outstanding work.
-- Pane indicators distinguish working, waiting for input, failures, and completion.
-
-- Search by session, window, or pane. Drag a tab onto a pane edge to split it. Each browser tab restores its own terminal.
-- Terminal tools adds retained-output search and clipboard controls. F6 switches between the terminal and its tools, and Wheel speed adjusts scrollback.
+- **Terminal tools** includes retained-output search, clipboard actions, and alternatives to reserved keys. F6 switches focus between the terminal and its tools. On phone, the **Tabs** button beside **View only** opens the tab overview. The terminal subtitle shows the host and session, and the active pane status sits beside **Terminal tools**. Use **Wheel speed** in Settings to adjust scrollback in either renderer.
+- Each browser tab restores its own terminal. Refreshing Sessions on a phone keeps the list open. Paused panes and offline actions are marked separately. A host alias can distinguish machines in the header and browser title.
+- View only cancels pending uploads. The download picker waits for the current directory listing before enabling file choices.
 
 ## 0.6.0 (2026-12-07)
 
