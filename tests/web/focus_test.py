@@ -1,5 +1,6 @@
 """Keyboard and viewport checks against the synthetic workspace in layout_test."""
 
+import json
 import os
 import re
 import unittest
@@ -103,6 +104,91 @@ class FocusTest(unittest.TestCase):
         expect(self.loc('#ph-title')).to_be_focused()
         self.page.go_back()
         expect(self.loc('html')).to_have_attribute('data-screen', 'list')
+
+    def test_touch_new_session_field_and_focus(self):
+        for view, width, height in (('phone', 390, 844), ('tablet', 820, 1180)):
+            with self.subTest(view=view):
+                self.start(view, width, height, platform='iPhone' if view == 'phone' else 'iPad')
+                new_session, dialog = self.loc('#new-session'), self.loc('#dlg')
+                name, create, cancel = (self.loc('#' + ident) for ident in ('dlg-input', 'dlg-ok', 'dlg-cancel'))
+                expect(self.loc('#list-search')).to_have_css('font-size', '16px')
+                self.main_sent.clear()
+                new_session.tap()
+                expect(dialog).to_have_accessible_name('New session')
+                expect(name).to_be_focused()
+                expect(name).to_have_css('font-size', '16px')
+                name.fill('Ops')
+                create.tap()
+                expect(dialog).to_be_hidden()
+                expect(new_session).not_to_be_focused()
+                self.page.evaluate('() => new Promise(requestAnimationFrame)')
+                self.assertEqual([message for message in self.main_sent if message['t'] == 'new_session'],
+                                 [{'t': 'new_session', 'label': 'Ops'}])
+                self.assertAlmostEqual(self.page.evaluate('visualViewport.scale'), 1, delta=.02)
+                self.assertNotRegex(self.loc('meta[name=viewport]').get_attribute('content'), r'user-scalable|maximum-scale')
+
+                new_session.tap()
+                expect(name).to_be_empty()
+                expect(name).to_be_focused()
+                name.fill('Unused draft')
+                cancel.tap()
+                expect(dialog).to_be_hidden()
+                expect(new_session).not_to_be_focused()
+                self.assertEqual(len([message for message in self.main_sent if message['t'] == 'new_session']), 1)
+
+                new_session.focus()
+                self.page.keyboard.press('Enter')
+                expect(name).to_be_focused()
+                self.page.keyboard.press('Escape')
+                expect(dialog).to_be_hidden()
+                expect(new_session).to_be_focused()
+
+    def test_phone_first_session_moves_focus_off_list(self):
+        self.start('phone', 390, 844)
+        self.sockets[0].send(json.dumps({'t': 'tree', 'sessions': []}))
+        expect(self.loc('#tree')).not_to_contain_text('Workbench')
+        self.loc('#new-session').tap()
+        expect(self.loc('#dlg-input')).to_be_focused()
+        self.loc('#dlg-ok').tap()  # The name is optional.
+        expect(self.loc('#dlg')).to_be_hidden()
+        self.page.evaluate('() => new Promise(requestAnimationFrame)')
+        self.assertIn({'t': 'new_session'}, self.main_sent)
+        self.sockets[0].send(json.dumps({'t': 'tree', 'sessions': layout_test.SESSIONS}))
+        self.sockets[0].send(json.dumps({'t': 'session_created', 'session': 's1', 'block': 'b2'}))
+        expect(self.loc('html')).to_have_attribute('data-screen', 'term')
+        expect(self.loc('#term')).to_contain_text('All tests passed')
+        self.assertFalse(self.loc('#list').evaluate('list => list.contains(document.activeElement)'))
+        expect(self.loc('#term textarea')).not_to_be_focused()
+        expect(self.loc('#ph-title')).not_to_be_focused()
+
+    def test_phone_releases_focus_between_screens(self):
+        self.start('phone', 390, 844)
+        workspace, search = self.loc('#workspace'), self.loc('#list-search')
+        expect(workspace).to_have_attribute('inert', '')
+        self.loc('#more').evaluate('control => control.focus()')
+        expect(self.loc('#more')).not_to_be_focused()
+
+        search.fill('Build')
+        self.loc('#tree').get_by_role('button', name='Build', exact=True).tap()
+        expect(self.loc('html')).to_have_attribute('data-screen', 'term')
+        self.assertFalse(workspace.evaluate('node => node.inert'))
+        expect(search).not_to_be_focused()
+        expect(self.loc('#term textarea')).not_to_be_focused()
+
+        self.loc('#more').tap()
+        expect(self.loc('#pop')).to_be_visible()
+        self.loc('#pane').tap(position={'x': 8, 'y': 16})
+        expect(self.loc('#pop')).to_be_hidden()
+        expect(self.loc('#more')).not_to_be_focused()
+        expect(self.loc('#more')).to_have_attribute('aria-expanded', 'false')
+
+        menu = self.loc('#menu')
+        menu.focus()
+        self.page.keyboard.press('Enter')
+        expect(self.loc('html')).to_have_attribute('data-screen', 'list')
+        expect(self.loc('#workspace')).to_have_attribute('inert', '')
+        expect(self.loc('#rail-heading')).to_be_focused()
+        expect(self.loc('#term textarea')).not_to_be_focused()
 
     @unittest.skipUnless(os.getenv('RWEB_BROWSER', 'chromium') == 'chromium', 'Chromium page scale emulation')
     def test_zoom_does_not_fit_rex(self):

@@ -316,7 +316,7 @@ async function askMultiline(msg) {
     $('ml-note').hidden = !v.cut;
     $('ml-cancel').onclick = () => done(null);
     dlg.querySelector('form').onsubmit = e => { e.preventDefault(); done('yes'); };
-    setTimeout(() => $('ml-cancel').focus(), 0);     // the safe choice has the focus
+    return $('ml-cancel');
   });
   if (r !== 'yes') return;
   if (!stillView(p.view)) { notice(VIEW_CHANGED); return; }
@@ -2109,9 +2109,12 @@ function openBlock(session, block, restoring, fromAlert) {
   send({t: 'open', session, block});
   // On a wide screen typing goes to the terminal at once (on a phone this would pop up the keyboard):
   // what is typed right after a switch reaches the terminal just opened, as the bridge keeps the order.
-  if (focusOnOpen() && !restoring && !fromAlert) term.focus();
-  if (isPhone()) phoneToTerm(restoring); else closeListIfNarrow();
-  closePop();
+  if (isPhone()) phoneToTerm(restoring);
+  closePop(false);
+  if (!isPhone()) {
+    closeListIfNarrow();
+    if (focusOnOpen() && !restoring && !fromAlert) term.focus();
+  }
   renderAll(); renderStatus();
 }
 // Reopen the terminal this device had open last, once the tree says it still exists.
@@ -2668,10 +2671,14 @@ function applyView(force) {
   const menu = $('menu'), phone = next.view === 'phone';
   menu.setAttribute('aria-label', phone ? 'Back to sessions' : 'Sessions and terminals');
   renderHost();
-  if (!phone) { closeSwitcher(); delete root.dataset.screen; }
+  if (!phone) {
+    $('workspace').inert = false;
+    closeSwitcher();
+    delete root.dataset.screen;
+  }
   if (changed) {
     if (phone) phoneShow(state.current && prev && prev.view === 'phone' ? phoneScreen() : (state.current ? 'term' : 'list'));
-    else $('list').classList.toggle('open', K.listOpenAtStart(next, LS.get('list', null), LS.get('listTablet', null)));
+    else showList(K.listOpenAtStart(next, LS.get('list', null), LS.get('listTablet', null)));
     if (!prev || prev.view !== next.view) renderTree();
   }
   updateControls(); requestAnimationFrame(layout);
@@ -2684,9 +2691,18 @@ function desktopRowActions() { return views.now?.view === 'desktop'; }
 // Going to a terminal adds a history entry, so the browser's back (the phone's back gesture) returns to
 // the list, and forward goes back to the terminal, which stays open behind the list.
 function phoneShow(screen) {
+  const list = screen === 'list', workspace = $('workspace');
+  const active = document.activeElement;
+  const focusMoves = phoneScreen() !== screen &&
+    ($(list ? 'workspace' : 'list').contains(active) || $('pop').contains(active));
+  const keyboardFocus = active?.matches('button:focus-visible, a:focus-visible');
+  if (phoneScreen() !== screen) closePop(false);
+  if (focusMoves) active.blur();
   document.documentElement.dataset.screen = screen;
-  $('list').classList.toggle('open', screen === 'list');
-  if (screen === 'list') { closePop(); try { term.blur(); } catch {} renderTree(); }
+  $('list').classList.toggle('open', list);
+  workspace.inert = list;
+  if (list) { term.blur(); renderTree(); }
+  if (focusMoves && keyboardFocus) $(list ? 'rail-heading' : 'ph-title').focus({preventScroll: true});
   updateControls(); requestAnimationFrame(layout);
 }
 function phoneScreen() { return document.documentElement.dataset.screen || 'list'; }
@@ -2724,9 +2740,16 @@ addEventListener('resize', () => applyView(false));
 COARSE.addEventListener('change', () => applyView(false));
 
 // ---- list drawer ----
+function showList(open) {
+  const list = $('list');
+  const hidingFocus = !open && (list.contains(document.activeElement) || list.contains(popFor));
+  if (!open && list.contains(popFor)) closePop(false);
+  list.classList.toggle('open', open);
+  if (hidingFocus) $('menu').focus({preventScroll: true});
+}
 function setList(open) {
   if (isPhone()) { if (open) phoneBack(); else if (state.current) phoneToTerm(false); return; }
-  $('list').classList.toggle('open', open);
+  showList(open);
   const v = views.now;
   if (v.view === 'tablet') LS.set('listTablet', open); else if (!v.overlay) LS.set('list', open);
   updateControls(); requestAnimationFrame(layout);
@@ -2734,19 +2757,28 @@ function setList(open) {
 function closeListIfNarrow() { if (views.now.overlay) setList(false); }
 $('menu').onclick = () => setList(!$('list').classList.contains('open'));
 $('scrim').onclick = () => setList(false);
-$('empty-create').onclick = () => $('new-session').click();
-async function createSessionOn(host) {
+async function createSessionOn(host, trigger, touch) {
   if (!canCreateOn(host)) return notice('Session creation is unavailable');
   const emptyHost = host ? !state.tree.some(s => s.host === host) : !state.tree.length;
   const first = emptyHost && !state.current ? state.viewGen : null;
   const l = await ask({title: host ? `New session on ${hostLabel(host)}` : 'New session', label: 'Name (optional)', value: '', ok: 'Create', optional: true});
+  // Safari can carry the name field's focus ring back to a button after a tap.
+  if (touch && document.activeElement === trigger) trigger.blur();
   if (l === null) return;
   if (!canCreateOn(host)) return notice('Session creation is unavailable');
   if (send({t: 'new_session', ...(l ? {label: l} : {}), ...(host ? {host} : {})})) {
     state.firstCreate = first;
   }
 }
-$('new-session').onclick = () => createSessionOn(multiHost() ? hostId(browsingHost()) : null);
+for (const id of ['new-session', 'empty-create']) {
+  $(id).onclick = e => {
+    const trigger = e.currentTarget;
+    const touch = e.detail > 0 && (e.pointerType === 'touch' || e.pointerType === 'pen' || COARSE.matches);
+    // Explicit focus gives the dialog a stable trigger, including in Safari.
+    trigger.focus({preventScroll: true});
+    createSessionOn(multiHost() ? hostId(browsingHost()) : null, trigger, touch);
+  };
+}
 
 // ---- popovers: the ... menu and the terminal switcher ----
 let popFor = null;
@@ -2784,7 +2816,9 @@ function openPop(anchor, build, title) {
   anchor.setAttribute('aria-expanded', 'true'); popFor = anchor;
   const first = pop.querySelector('button:not(:disabled)'); if (first) first.focus();
 }
-document.addEventListener('pointerdown', e => { if (popFor && !$('pop').contains(e.target) && !popFor.contains(e.target)) closePop(); });
+document.addEventListener('pointerdown', e => {
+  if (popFor && !$('pop').contains(e.target) && !popFor.contains(e.target)) closePop(false);
+});
 document.addEventListener('focusin', e => { if (popFor && !popFor.contains(e.target) && !$('pop').contains(e.target)) closePop(false); });
 document.addEventListener('keydown', e => {
   if (!['ArrowDown', 'ArrowUp'].includes(e.key) || !e.target.matches('button[aria-haspopup="menu"]')) return;
@@ -3311,9 +3345,11 @@ function dialogResult(dlg, setup) {
   return new Promise(resolve => {
     let value = null;
     const done = v => { value = v; if (dlg.open) dlg.close(); };
-    setup(done);
+    const focus = setup(done);
+    focus.autofocus = true;
     dlg.addEventListener('close', () => resolve(value), {once: true});
     dlg.showModal();
+    focus.autofocus = false;
   });
 }
 function ask({title, label, value, ok, optional}) {
@@ -3325,7 +3361,8 @@ function ask({title, label, value, ok, optional}) {
     const okb = $('dlg-ok'); okb.textContent = ok || 'OK'; okb.className = '';
     $('dlg-form').onsubmit = e => { e.preventDefault(); const v = inp.value.trim(); if (v || optional) done(v); };
     $('dlg-cancel').onclick = () => done(null);
-    setTimeout(() => { inp.focus(); inp.select(); }, 0);
+    inp.setSelectionRange(0, inp.value.length);
+    return inp;
   });
 }
 async function confirmAction({title, message, ok, mutates = true}) {
@@ -3337,7 +3374,7 @@ async function confirmAction({title, message, ok, mutates = true}) {
     const okb = $('dlg-ok'); okb.textContent = ok || 'OK'; okb.className = 'danger';
     $('dlg-form').onsubmit = e => { e.preventDefault(); done('yes'); };
     $('dlg-cancel').onclick = () => done(null);
-    setTimeout(() => $('dlg-cancel').focus(), 0);   // the safe choice has the focus
+    return $('dlg-cancel');
   });
   return r === 'yes';
 }
@@ -3470,7 +3507,7 @@ async function doPaste() {
   const r = await dialogResult(dlg, done => {
     $('paste-cancel').onclick = () => done(null);
     dlg.querySelector('form').onsubmit = e => { e.preventDefault(); done(ta.value); };
-    setTimeout(() => ta.focus(), 0);
+    return ta;
   });
   if (r && gen === state.writeGen) sendPaste(r, held);
 }
