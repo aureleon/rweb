@@ -393,48 +393,47 @@ Use a unique name for each configured host (up to 16 additional hosts). For a sa
 
 ## 9. Using the page
 
+[Desktop](../assets/screenshots/desktop.png) · [Tablet](../assets/screenshots/tablet.png) · [Phone](../assets/screenshots/phone.png) · [Phone list](../assets/screenshots/phone-list.png) · [Switcher](../assets/screenshots/phone-switcher.png)
+
 - **Three views.** The page picks one from the screen: **phone** (a small touch screen), **tablet** (a
-  larger touch screen) or **desktop**. `View` in the ⋯ menu settles it on this device (Auto, Phone,
+  larger touch screen) or **desktop**. `View` in Settings sets the layout for this device (Auto, Phone,
   Tablet, Desktop); `?view=phone` in the address chooses for one load.
-- **Phone.** Laid out as Rex for iOS: a list of sessions with a row per tab (fold a session, search,
-  **View only** and Settings at the bottom), and a terminal pushed over it (the back button or the
-  browser's back returns). The header's tile opens the **switcher**: the session's tabs as cards with
-  their last lines, and a dot per session underneath. The pill at the bottom shows the tab's panes; **+**
-  splits the pane on screen to the right. Swipe sideways on the terminal for the next pane (past the last one, a
-  swipe splits a new pane, as **+** does), on the header for the next tab. The key row has three groups: **Esc** and **^C**; **Enter**, **⌃ ⌥ ⇧ ⇥** and **⋯** for the extra keys, which scrolls; and at the right the arrow **joystick** (drag
-  from its centre for an arrow, hold to repeat) and the keyboard key, which hides or shows the keyboard. The `⋯` menu also holds **Move pane…**, **Float pane** / **Dock pane**, **Minimize** / **Restore**, and **New floating pane**. Picking a pane or a tab moves Rex's focus there, as the app does.
+- **Phone.** Expand a joined group in the session list to choose a pane. Standalone and floating terminals have their own rows.
+  Search by session, window, or terminal name. Tap a matching pane to open that exact terminal.
+  **View only** and **Settings** are at the bottom. Back returns to the list. Tap the header tile for the switcher: each card shows a tab's last lines, and each dot selects a session.
+  The pill at the bottom selects a pane. **+** splits the current pane to the right. Swipe sideways on the terminal to change panes, or on the header to change tabs. Swiping past the last pane creates a split when changes are enabled.
+  Use **Terminal tools** to move, float, dock, minimize, or restore a pane. Selecting a pane also changes Rex's focus unless **View only** is on.
 - **Tablet.** Like the desktop, with the list docked on the left, open at first and collapsible.
 - **Split windows and floating panes (tablet and desktop).** A Rex window with several panes is drawn as Rex lays it out
   when every pane can be read at its size (at least 9 px text, at most 8 terminals); otherwise one pane at
   a time, switched with the tabs. The focused pane (accent header) takes typing; click another to focus
-  it, or press **Ctrl+Alt+arrow**. **⤢** in a pane's header (or a double-click) enlarges it; **⊞** in the tab row
-  returns. Drag a border to resize a split; drag a tiled pane's header onto another pane's edges to move,
+  it, or press **Ctrl+Alt+arrow**. **⤢** in a pane's header (or a double-click) enlarges it; select **⊞ → Show the split** in the tab row to return. Drag a border to resize a split; drag a tiled pane's header onto another pane's edges to move,
   onto its centre to swap (or press **Ctrl+Alt+Shift+arrow**), or onto another tab to move it there; drag tabs in
   the tab bar to reorder windows. Floating panes draw in Rex's stacking order above the split: click to raise,
   drag the header to move, drag the bottom-right corner handle to resize, click **—** to minimize to a chip at
   bottom-left (click the chip to restore), or click **⬓** to dock. **Split right**, **Split below**,
-  **Float** / **Dock**, **Minimize** / **Restore**, and **New floating pane** are in the tab's ⋯ menu.
-  `Layout` in the ⋯ menu can keep a split window to one pane at a time. Layout changes made in the page
+  **Float** / **Dock**, **Minimize** / **Restore**, and **New floating pane** are under **Manage pane** beside the tabs.
+  `Layout` in Settings can keep a split window to one pane at a time. Layout changes made in the page
   resize the panes they touched to their new space; a pane another client controls keeps its size.
-- **Follow Rex focus (opt-in).** Off by default in Settings (`⋯` menu). When enabled, opening a pane in another
+- **Follow Rex focus (opt-in).** Off by default in Settings. When enabled, opening a pane in another
   Rex client switches this page to that pane unless you typed or pasted within the last second (in which case
   the page stays put and shows a notice).
-- **Sessions and terminals.** On desktop, a full-height left sidebar lists your Rex sessions and their
-  terminals (with hover-revealed `+`, rename, and close actions); on phones and narrow screens it collapses
-  into the **☰** slide-over drawer. The top bar shows the session, running program, folder, and listening
-  ports; elevated active pills in the tab strip switch between the session's terminals, and **+** adds one.
-  Create, rename and close sessions in the sidebar/drawer and terminals there or in the tab's ⋯ menu.
-- **Typing on a phone.** Tap the terminal for the keyboard. The key bar adds the keys a phone keyboard
-  lacks: **Enter**, **^C**, and **Esc** (subtly emphasized so the three most common actions stand out at a
-  glance), followed by Tab, Ctrl, Alt, and Shift (tap once to latch for the next key, even across a
-  horizontal swipe to reach the arrows, or hold with one thumb while tapping another key as a chord) and
-  the arrows; **^** expands it with PgUp/PgDn, Home/End, symbols, Paste, and the inverted-T arrow pad
-  beside the modifiers.
+- **Sessions and terminals.** If no sessions exist, select **Create a session**. If sessions already exist, select **Find a terminal** to search the list. **New session** creates another session. Each session lists its terminals.
+  The list uses the same two-pane icon as the tab strip. Panes that share a tiled window appear together.
+  On a narrow desktop window, use the sidebar button to open the list. Use **All tabs** when the tab strip overflows.
+  If a joined window shows only one pane, use the split options in the tab strip to see why.
+- **Drag a tab into a split.** Open Editor. Drag the Build tab onto the right edge of Editor until **Split right** appears. Release to move Build beside Editor. The two tabs now share a two-pane icon and an outline. The highlight shows which pane receives input.
+  The split preview marks the target. The other three edges also accept drops. Drag along the tab strip to reorder whole Rex windows. The marker appears at the destination window's boundary. Press Escape to cancel.
+  A drop moves an existing terminal within its session. It does not start a shell. Use the wterm renderer and Auto layout for live splits.
+- **Physical keyboard.** Focus a terminal before typing. Press **F6** to move between the terminal and **Terminal tools**.
+  To send F6 to the program itself, use **Terminal tools → Send F6**. Tab and Escape still go to the terminal program when it has focus. In a menu, use the arrow keys to select an action. Ctrl+U and Ctrl+W go to the terminal program when the browser delivers them.
+  Some browsers reserve Ctrl+W for closing a tab. Use **Terminal tools → Send Ctrl+W** or **Send Ctrl+U** if the browser takes the shortcut.
+- **Typing on a phone.** Tap the terminal to show the keyboard. The key row has Esc, ^C, Enter, modifiers, and Tab. Tap **⋯** for extra keys. Tap a modifier to apply it to the next key, or hold it while you tap another key. For arrows, drag from the center of the joystick. Hold to repeat. The keyboard button beside it hides or shows the keyboard.
 - **Scrolling.** Drag to scroll back through history. Over a full-screen program (an editor, a pager, a
   coding agent) a drag scrolls inside that program, as a mouse wheel would.
 - **Size.** Rex owns the terminal's size, and every client shares it. On a touch screen the page asks Rex
-  to fit the terminal to your screen ("Fit Rex to this screen" in the ⋯ menu); elsewhere it shrinks the
-  text to fit instead. **+/−** in the ⋯ menu changes the text size.
+  to fit the terminal to your screen ("Fit Rex to this screen" in Settings); elsewhere it shrinks the
+  text to fit instead. **+/−** in Settings changes the text size.
 - **Waiting-for-input alerts.** Across all sessions (including background terminals), rweb listens for
   Rex's program-status `blocked` / `error` updates (OSC 7501, including permission/question/auth
   details), terminal notifications (OSC 9 / OSC 777), and terminal bells. Waiting terminals get an
@@ -444,21 +443,12 @@ Use a unique name for each configured host (up to 16 additional hosts). For a sa
   it). Bell and notification badges clear when you open the terminal; `blocked`/`error` badges clear when
   you type into the terminal or Rex clears the status. **Alert sound** (synthesized in the browser, on by
   default once the page has had a tap or click) and **Browser notifications** (opt-in, click jumps to the
-  terminal) can be toggled per device in the ⋯ menu.
-- **The ⋯ menu** (top right): Copy text (a view for selecting and copying lines); Text copied in the
-  terminal (what a program put on the clipboard); Paste; Download a file and Upload files (when enabled);
-  Clear screen; Reset terminal; text size **−/+**; View only (no typing from this browser); Alert sound
-  and Browser notifications; Fit Rex to this
-  screen (when using wterm); Theme (tap to cycle — defaults to **Follow Rex**, skinning the entire page and
-  terminal from Rex's live theme with Merino Dark/Light fallback, or switch directly between Merino Dark,
-  [Merino Light](../assets/screenshots/desktop-light.png) and Charcoal Atelier); Fit terminal to this window;
-  Load all scrollback; Touch diagnostics; the terminal engine (wterm, or the older xterm.js); Reconnect;
-  "rweb X.Y.Z is available" when a newer release is out (the ⋯ button then has a dot; the item opens the
-  release notes, section 11); About rweb, with this rweb's version under it (it opens rweb's page on
-  GitHub in a new tab, as the logo at the top left also does; no address of your page is sent with it).
-  [The menu in a desktop browser](../assets/screenshots/menu.png). The logo turns slowly while the terminal
-  on screen is printing and comes to rest upright a moment after it stops; it stays still if your
-  device asks for reduced motion.
+  terminal) can be toggled per device in Settings.
+- **[Terminal tools](../assets/screenshots/menu.png)** contains copy, paste, reset, fit, and optional file transfer.
+- **Settings.** Open Settings from the sidebar or **Terminal tools**. Under Workspace, select the view and text size. On tablet and desktop, use Layout to select one pane at a time. Select **Follow Rex** to use the Rex theme, or choose a preset such as [Merino Light](../assets/screenshots/desktop-light.png).
+  Use Notifications for alert sounds and browser notifications. Terminal contains input, sizing, focus, and renderer controls.
+  Under Connection, set **Host alias** to distinguish machines in the workspace header and browser title.
+  The alias stays in this browser. It does not change the server address, connection, or permissions.
 - **Pasting.** A paste reaches the program as a paste, with unexpected control characters stripped in both
   the browser and bridge (all C0 controls except Tab, LF, and CR, plus DEL, C1 controls `U+0080..U+009F`,
   and Unicode BiDi override/isolate characters; ordinary Unicode text is preserved), so pasted text cannot
@@ -474,9 +464,13 @@ Use a unique name for each configured host (up to 16 additional hosts). For a sa
   confirmation dialog showing the full destination URL before opening it in a new tab.
 - **Reconnecting.** Behind Tailscale it is automatic: after sleep or a network change the page reconnects
   and redraws. Through an SSH tunnel the page shows **Disconnected** and waits for you to tap
-  **Reconnect** (section 7).
+  **Reconnect** (section 7). The phone session list also provides recovery controls.
+  When a secondary pane loses its connection, its output stays visible with a paused indicator until fresh output arrives.
+  Reconnect a paused SSH pane explicitly. The page does not replay commands or pastes from a disconnected session.
 
 ## 10. File transfer (off by default)
+
+Open the target pane first. In **Terminal tools**, select **Download a file…** to browse from its folder, or **Upload files…** to choose files on your device. These actions require write access and the corresponding server options.
 
 `--enable-file-transfer` (added to `rweb tailscale` or `rweb ssh`) lets the page download any file your
 user can read (through Rex; the picker accepts POSIX paths and Windows drive paths `C:\...` and refuses

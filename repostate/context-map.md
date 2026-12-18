@@ -26,4 +26,4 @@ owner's machines, tailnet, accounts or private repositories goes here (AGENTS.md
 
 ## Handoff
 
-The local bridge-first stack is being replayed in two phases. This bridge commit covers “Persist and retire managed Rex hosts”. The source snapshot for the finished stack is `791a899`.
+The local bridge-first stack is being replayed in two phases. This browser commit covers “Improve terminal navigation and split interaction”. The source snapshot for the finished stack is `791a899`.

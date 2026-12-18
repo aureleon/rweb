@@ -15,7 +15,8 @@ const dbgAsked = new URLSearchParams(location.search).get('dbg') === '1';
 let dbgOn = false;
 
 const state = {
-  ws: null, retry: 500, observe: false, locked: false, rexUp: true,
+  ws: null, retry: 500, observe: false, locked: false, rexUp: false,
+  haveTree: false, uiWritable: null,
   update: null,                           // a newer rweb the bridge found (keys.js `updateVersion`), or null
   version: null,                          // this rweb's version, from the mode frame (keys.js `pageVersion`), or null
   viewGen: 0,                             // raised each time the page shows another terminal, or none (keys.js `holdView`)
@@ -35,6 +36,7 @@ const state = {
   restore: null,                          // {attempt, timer}: `current` is being restored (see `openRetry`)
   alerts: new Map(),                      // alertKey(session, block) -> {session, block, kind, detail, title, body, at}
   alertLastFire: new Map(),               // alertKey(session, block) -> {kind, at} for client cooldown
+  hostAlias: K.cleanAlertText(LS.get('hostAlias', ''), 48),
   alertSound: LS.get('alertSound', true) !== false,
   alertNotify: LS.get('alertNotify', false) === true,
   followFocus: LS.get('followFocus', false) === true,
@@ -108,7 +110,7 @@ function openOsc8Link(raw) {
   try { u = new URL(String(raw || '')); } catch { return; }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return;
   const shown = u.href;
-  confirmAction({title: 'Open link?', message: `A program in this terminal linked to:\n${shown}`, ok: 'Open'}).then(ok => {
+  confirmAction({mutates: false, title: 'Open link?', message: `A program in this terminal linked to:\n${shown}`, ok: 'Open'}).then(ok => {
     if (ok) window.open(shown, '_blank', 'noopener,noreferrer');
   });
 }
@@ -169,15 +171,22 @@ for (const id of ['crumb-logo', 'list-logo']) {
 }
 
 // Nothing goes out on a token-mode connection before its first message showed it is rweb (`connect`).
-function send(obj) { if (state.ws && state.ws.readyState === 1 && state.linkChecked) state.ws.send(JSON.stringify(obj)); }
+const writes = new Set(['in', 'key', 'paste', 'fit', 'term_action', 'ul', 'new_session', 'new_terminal', 'rename_session', 'rename_block', 'destroy_session', 'close_block', 'focus_block', 'focus_window', 'split', 'resize_split', 'size_pane', 'move_pane', 'swap_panes', 'move_tab', 'float', 'float_new', 'layer', 'place_layer']);
+function available() { return state.ws?.readyState === 1 && state.linkChecked && link.healthy && state.rexUp === true; }
+function canManage() { return available() && !state.observe; }
+function send(obj) {
+  if (writes.has(obj.t) && !canManage()) { state.pendingNew = null; notice(whyNot()); return false; }
+  if (state.ws?.readyState !== 1 || !state.linkChecked) return false;
+  state.ws.send(JSON.stringify(obj)); return true;
+}
 // `opened`: the bridge has said it shows state.current (an `opened` for it arrived). Until then the
 // bridge may still be on the terminal shown before, so nothing is typed and its output is not drawn.
 function ready() { return !!state.current && state.opened; }
 // Typing does not wait for `opened` on normal switches (the bridge preserves message order),
 // except when a switch was initiated from a terminal alert toast (wait until `opened` confirms).
-function canType() { return !!state.current && (!state.openedFromAlert || state.opened) && !state.observe && state.rexUp && link.healthy; }
+function canType() { return !!state.current && (!state.openedFromAlert || state.opened) && canManage(); }
 // Why typing was refused, for the notice.
-function whyNot() { return !link.healthy ? 'Not connected: not sent' : 'Typing is off'; }
+function whyNot() { return !available() ? 'Not connected: not sent' : 'View only: not sent'; }
 
 function syncLatchButtons() {
   for (const b of document.querySelectorAll('#keys [data-latch]')) {
@@ -328,6 +337,22 @@ function softSync(pasted) {
 
 // Physical keys go to Rex, which encodes them for the program's keyboard mode. Keys with no usable
 // code (phone keyboards, input methods) are the soft keyboard's business.
+// Keep Tab and Escape available to terminal programs. F6 changes focus on release
+// so holding it cannot cycle focus or send an unmatched key event to Rex.
+const workspaceHint = 'Press F6 to move focus between the terminal and Terminal tools.';
+term.textarea.setAttribute('aria-description', workspaceHint);
+const rendererHint = $('term').querySelector('[id^="wterm-input-help-"]');
+if (rendererHint) rendererHint.textContent = workspaceHint;
+$('more').title += '. ' + workspaceHint;
+for (const type of ['keydown', 'keyup']) {
+  for (const target of [$('term'), $('more')]) target.addEventListener(type, e => {
+    if (e.key !== 'F6' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || e.isComposing || !state.current) return;
+    e.preventDefault(); e.stopImmediatePropagation();
+    if (type === 'keyup') {
+      if (target === $('more')) term.focus(); else $('more').focus();
+    }
+  }, true);
+}
 term.attachCustomKeyEventHandler(e => {
   if (e.type !== 'keydown' && e.type !== 'keyup') return false;
   const softKey = e.isComposing || e.keyCode === 229 || e.key === 'Unidentified' || !e.code;
@@ -354,7 +379,7 @@ term.attachCustomKeyEventHandler(e => {
   const mods = {shift: e.shiftKey, ctrl: e.ctrlKey, alt: e.altKey, super: e.metaKey};
   const text = (e.key.length === 1 && !e.ctrlKey && !e.metaKey) ? e.key : '';
   if (e.type === 'keydown') { state.lastKeyAt = Date.now(); clearAlert(state.current.session, state.current.block); }
-  send({t: 'key', key: K.keyObject(K.snake(e.code), mods, e.type === 'keyup' ? 'release' : (e.repeat ? 'repeat' : 'press'), text)});
+  send({t: 'key', key: K.keyObject(K.snake(e.code), mods, e.type === 'keyup' ? 'release' : (e.repeat ? 'repeat' : 'press'), text, e.key)});
   e.preventDefault();
   return false;
 });
@@ -369,7 +394,8 @@ let fitTimer = 0, lastFit = '';
 function scheduleFit() {
   clearTimeout(fitTimer);
   fitTimer = setTimeout(() => {
-    if (!autoFitOn() || split.live || !ready() || state.observe || !state.rexUp || document.visibilityState !== 'visible') return;
+    if (!autoFitOn() || split.live || !ready() || !canManage() || document.visibilityState !== 'visible') return;
+    if (window.visualViewport && visualViewport.scale !== 1) return;  // magnification is local
     const stage = $('stage'); if ($('pane').hidden) return;
     const d = term.proposeDimensions(stage.clientWidth - 2, stage.clientHeight);
     if (!d || (d.cols === state.cols && d.rows === state.rows)) return;
@@ -403,6 +429,7 @@ new ResizeObserver(() => { renderSplit(); layout(); }).observe($('stage'));
 // The visible height changes when a soft keyboard opens: follow it so the cursor stays in view.
 function followViewport() {
   const vv = window.visualViewport;
+  if (vv && vv.scale !== 1) return;  // let the browser pan the magnified page
   document.documentElement.style.setProperty('--vh', (vv ? Math.round(vv.height) : innerHeight) + 'px');
   if (vv) scrollTo(0, 0);
 }
@@ -550,10 +577,21 @@ function termLabels(session, block) {
   return {session: '', block: ''};
 }
 
+function hostName() {
+  // Loopback tunnels commonly differ only by port. Do not display or save the token path.
+  return state.hostAlias || K.hostLabel(location.hostname) || location.host;
+}
+function renderHost() {
+  const host = hostName();
+  $('list-title').textContent = isPhone() ? host : 'rweb';
+  $('crumb-host').textContent = host;
+  $('ph-host').textContent = host;
+}
+function actionable(a) { return !!a && (a.kind === 'error' || a.kind === 'blocked'); }
 function updateTitleAndAlertDots() {
   const info = currentInfo();
   const names = info ? {session: info.s.label, block: info.b.label} : null;
-  document.title = K.pageTitle(names, state.alerts.size);
+  document.title = K.pageTitle(names, [...state.alerts.values()].filter(actionable).length) + ' · ' + hostName();
   let otherAlert = false;
   for (const a of state.alerts.values()) {
     if (!sameTerm(a, state.current)) { otherAlert = true; break; }
@@ -561,7 +599,8 @@ function updateTitleAndAlertDots() {
   const menu = $('menu');
   if (menu) {
     menu.classList.toggle('has-alert', otherAlert);
-    menu.setAttribute('aria-label', otherAlert ? 'Sessions and terminals (waiting for input)' : 'Sessions and terminals');
+    const label = isPhone() ? 'Back to sessions' : 'Sessions and terminals';
+    menu.setAttribute('aria-label', label + (otherAlert ? ' (terminal alerts)' : ''));
   }
 }
 
@@ -677,6 +716,20 @@ function renderStatus() {
   dot.className = 'dot ' + cls; dot.setAttribute('aria-label', label); dot.title = label;
   const b = $('banner'); b.hidden = banner === null; $('banner-text').textContent = banner || ''; b.className = bad ? 'bad' : '';
   $('banner-act').hidden = !waiting;
+  $('list-reconnect').hidden = !waiting;
+  const rail = $('list-health'); rail.hidden = available() || !state.haveTree && !waiting;
+  rail.textContent = rail.hidden ? '' : label + ' · changes not sent';
+  updateControls();
+  if (state.uiWritable !== canManage()) {
+    state.uiWritable = canManage();
+    if (!state.uiWritable) {
+      closePop();
+      for (const id of ['dlg', 'mldlg', 'pastedlg']) if ($(id).open) $(id).close();
+      forgetPaste(); state.pendingSize = null; state.pendingNew = null;
+    }
+    renderTree(); renderCrumb();
+  }
+  updateWorkspace();
   requestAnimationFrame(layout);
 }
 
@@ -712,7 +765,7 @@ function reconnectNow() {
   if (state.ws) { const w = state.ws; state.ws = null; try { w.close(); } catch {} }
   connect();
 }
-$('banner-act').onclick = reconnectNow;
+$('banner-act').onclick = $('list-reconnect').onclick = reconnectNow;
 // Its first message was not rweb's (token mode): close it and show nothing it sent.
 function notRweb(ws) {
   stopRetry();
@@ -722,7 +775,7 @@ function notRweb(ws) {
 function connect() {
   stopRetry();
   const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${location.pathname.replace(/[^/]*$/, '')}ws${location.search}`);
-  state.ws = ws; ws.binaryType = 'arraybuffer';
+  state.ws = ws; ws.binaryType = 'arraybuffer'; state.rexUp = false; state.haveTree = false;
   // A new connection invalidates anything that was waiting on the previous one (paste, dialogs,
   // copy/clip replies, pending terminal creation, alerts, downloads and unstarted uploads).
   // An upload PUT already in flight (`xf.xhr`) stays running so the bridge can finish saving it.
@@ -777,10 +830,12 @@ function handleMessage(m) {
     case 'mode': state.tokenMode = K.tokenModeFrom(state.tokenMode, m); setDebug(K.debugOn(dbgAsked, m)); state.canDownload = !!m.download; state.canUpload = !!m.upload; state.observe = m.observe; state.locked = m.locked; state.rexUp = m.rex_up; state.update = K.updateVersion(m); state.version = K.pageVersion(m); renderUpdate(); updateControls(); renderStatus(); renderSplit(); break;
     case 'rex': state.rexUp = m.up; if (!m.up) clearAllAlerts(); renderStatus(); if (m.up) retryOpenNow(); break;
     case 'tree': {
+      state.haveTree = true;
       const prevTree = state.tree;
       state.tree = m.sessions; pruneAlerts(); renderAll(); maybeRestore();
       // Thumbnails and pane sizes of terminals that are gone are dropped, so neither grows without bound.
       for (const k of [...peeks.keys()]) { let sb = null; try { sb = JSON.parse(k); } catch {} if (!Array.isArray(sb) || !knownInTree(sb[0], sb[1])) peeks.delete(k); }
+      for (const key of pausedPanes.keys()) if (!knownInTree(...JSON.parse(key))) pausedPanes.delete(key);
       for (const b of [...split.sizes.keys()]) if (!state.tree.some(x => x.blocks.some(y => y.id === b))) split.sizes.delete(b);
       sizeChangedPanes();
       const pn = state.pendingNew;                               // a terminal was just added with +: switch to it
@@ -814,20 +869,16 @@ function handleMessage(m) {
       $('empty').hidden = true; $('pane').hidden = false; $('keys').hidden = false;
       renderPhoneChrome();
       term.resize(m.cols, m.rows); split.sizes.set(m.block, {cols: m.cols, rows: m.rows}); renderSplit(); layout(); updateControls(); renderStatus();
-      if (focusOnOpen() && !fromAlert) term.focus();
+      // An open reply can arrive after the user starts searching or opens a dialog.
+      const editing = document.activeElement?.closest('input, textarea, select, [contenteditable="true"], dialog');
+      if (focusOnOpen() && !fromAlert && (!editing || $('term').contains(editing))) term.focus();
       pumpUploads();
       break;
     case 'peek': if (typeof m.session === 'string' && typeof m.block === 'string') showPeek(m); break;
     case 'theme': if (ready()) applyTheme(m); break;
     case 'info':
-      if (ready()) {
+      if (ready() && K.aboutTerm(m, state.current)) {
         state.info = m;
-        // Reconcile any stale blocked/error alert badge for the active terminal against live info.
-        const curKey = K.alertKey(state.current.session, state.current.block);
-        const curAlert = state.alerts.get(curKey);
-        if (curAlert && (curAlert.kind === 'blocked' || curAlert.kind === 'error') && m.state !== 'blocked' && m.state !== 'error') {
-          clearAlert(state.current.session, state.current.block);
-        }
         renderInfo();
       }
       break;
@@ -919,7 +970,7 @@ function openRetry(m) {
   const r = state.restore; clearTimeout(r.timer);
   const text = m.transient !== true && m.rate === true ? 'Too many requests; retrying…' : 'Rex is not answering; retrying…';
   notice(text);
-  if ($('pane').hidden) $('empty').textContent = text;
+  if ($('pane').hidden) $('empty-message').textContent = text;
   r.timer = setTimeout(() => { r.timer = 0; retryOpen(r); }, K.openRetryDelay(r.attempt++));
 }
 function retryOpen(r) {
@@ -938,7 +989,7 @@ function clearView(text) {
   state.info = null; renderInfo(); forgetPaste(); stopRestore(); copyPendingView = null;
   state.pendingNew = null; state.current = null; state.opened = false; state.openedFromAlert = false; state.exited = null; state.viewGen++;
   dropForeignUploads();
-  $('pane').hidden = true; $('keys').hidden = true; $('empty').hidden = false; $('empty').textContent = text;
+  $('pane').hidden = true; $('keys').hidden = true; $('empty').hidden = false; $('empty-message').textContent = text;
   $('pill').hidden = true;
   renderAll(); updateControls(); renderStatus();
 }
@@ -950,9 +1001,23 @@ function currentInfo() {
   return null;
 }
 function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
-function iconButton(text, label, on) { const b = el('button', 'small', text); b.setAttribute('aria-label', label); b.title = label; b.onclick = on; b.disabled = state.observe; return b; }
+function iconButton(text, label, on) { const b = el('button', 'small', text); b.setAttribute('aria-label', label); b.title = label; b.onclick = on; b.disabled = !canManage(); return b; }
 
-function renderAll() { renderTree(); renderCrumb(); updateControls(); updateTitleAndAlertDots(); }
+function listEmptyText(q) {
+  if (state.link.phase === 'waiting' || !available() && (state.haveTree || link.healthy)) return 'Disconnected. Session list unavailable.';
+  if (!state.haveTree) return 'Loading sessions…';
+  return q ? 'Nothing matches.' : 'No sessions yet.';
+}
+function updateWorkspace() {
+  if (state.current) return;
+  const empty = state.haveTree && !state.tree.length && available();
+  $('empty-message').textContent = state.tree.length ? 'Pick a terminal from the list.' : listEmptyText('');
+  $('find-terminal').hidden = !state.tree.length;
+  $('empty-create').hidden = !empty || !canManage();
+  const placeholder = $('tree').querySelector('.pempty');
+  if (placeholder && !state.tree.length) placeholder.textContent = listEmptyText($('list-search').value.trim());
+}
+function renderAll() { renderTree(); renderCrumb(); updateControls(); updateWorkspace(); updateTitleAndAlertDots(); }
 
 // What the terminal reports about itself (title, folder, program, listening ports), shown dim under
 // the workspace name and as port chips by the tabs.
@@ -984,14 +1049,14 @@ function renderCrumb() {
   $('crumb-session').textContent = info ? info.s.label : 'rweb';
   $('crumb-term').textContent = info ? info.b.label : '';
   $('crumb-sep').hidden = !info;
-  const tabs = $('tabs'); tabs.replaceChildren();
+  const tabs = $('tabs'), focused = tabs.contains(document.activeElement) && document.activeElement.dataset.block;
+  tabs.replaceChildren();
   $('tabsel').hidden = true;
   $('tabrow').hidden = !info;
   if (info) {
     const n = info.s.blocks.length, i = info.s.blocks.findIndex(b => b.id === state.current.block) + 1;
     $('crumb-count').textContent = n > 1 ? ` ${i}/${n}` : '';
-    let prevWin = null;
-    info.s.blocks.forEach(b => {
+    function makeTab(b, w) {
       const a = state.alerts.get(K.alertKey(info.s.id, b.id));
       const t = el('button', '', '');
       if (a) {
@@ -1002,39 +1067,107 @@ function renderCrumb() {
         t.title = a.body;
       }
       t.append(document.createTextNode(b.label));
-      t.dataset.win = b.window || '';
+      t.dataset.win = w?.id || b.window || '';
       t.dataset.block = b.id;
-      if (prevWin !== null && b.window !== prevWin) t.classList.add('newwin');   // a different Rex window starts here
-      prevWin = b.window;
+      if (!state.observe && !t.title) t.title = 'Drag along the tabs to reorder, or onto a terminal edge to split';
       if (b.id === state.current.block) t.setAttribute('aria-current', 'true');
       t.onclick = () => { if (suppressTabClick) return; openBlock(info.s.id, b.id); };
-      tabs.append(t);
-    });
-    $('tab-add').disabled = state.observe;
+      return t;
+    }
+    for (const {w, blocks} of sessionEntries(info.s)) {
+      let parent = tabs;
+      if (blocks.length > 1) {
+        parent = el('div', 'split-tabs'); parent.setAttribute('role', 'group');
+        parent.setAttribute('aria-label', 'Split view' + (w.label ? ': ' + w.label : '') + ', ' + blocks.length + ' panes');
+        parent.append(splitTag()); tabs.append(parent);
+      }
+      for (const b of blocks) {
+        const t = makeTab(b, w); parent.append(t);
+        if (b.id === focused) t.focus({preventScroll: true});
+      }
+    }
+    requestAnimationFrame(revealActiveTab);
+    $('tab-add').disabled = !canManage();
     $('tab-add').onclick = () => { state.pendingNew = {session: info.s.id, count: info.s.blocks.length, viewGen: state.viewGen, at: Date.now()}; send({t: 'new_terminal', session: info.s.id}); };
   }
   renderPhoneChrome(); renderSwitcher(); renderSplit();
   requestAnimationFrame(layout);
 }
 
+function revealActiveTab() {
+  const tabs = $('tabs');
+  $('tabsel').hidden = !tabs.clientWidth || tabs.scrollWidth <= tabs.clientWidth + 1;
+  if (!tabs.clientWidth) return;
+  const active = tabs.querySelector('[aria-current="true"]');
+  if (active) active.scrollIntoView({block: 'nearest', inline: 'nearest'});
+}
+new ResizeObserver(revealActiveTab).observe($('tabs'));
+
+function toggleSession(id) {
+  const restoreFocus = document.activeElement?.dataset.fold === id;
+  const folded = new Set(LS.get('folded', []));
+  if (folded.has(id)) folded.delete(id); else folded.add(id);
+  LS.set('folded', [...folded].filter(k => state.tree.some(s => s.id === k)));
+  renderTree();
+  if (restoreFocus) for (const button of $('tree').querySelectorAll('[data-fold]')) {
+    if (button.dataset.fold === id) { button.focus({preventScroll: true}); break; }
+  }
+}
+function rowMenu(label, build) {
+  const button = iconButton('⋯', label, () => openPop(button, build));
+  button.setAttribute('aria-haspopup', 'menu'); button.setAttribute('aria-expanded', 'false');
+  return button;
+}
+// Group only terminals placed in the tiled layout. Keep unplaced blocks reachable.
+function sessionEntries(s) {
+  const remaining = new Map(s.blocks.map(b => [b.id, b])), entries = [];
+  for (const w of s.windows || []) {
+    const tiled = K.splitPanes(w).tiled.filter(p => p.t !== false && remaining.has(p.b)).map(p => remaining.get(p.b));
+    if (tiled.length) entries.push({w, blocks: tiled});
+    for (const b of tiled) remaining.delete(b.id);
+    for (const p of w.panes || []) {
+      if (remaining.has(p.b)) entries.push({w, blocks: [remaining.get(p.b)]});
+      remaining.delete(p.b);
+    }
+  }
+  for (const b of remaining.values()) entries.push({w: (s.windows || []).find(w => w.id === b.window), blocks: [b]});
+  return entries;
+}
+function matchingEntries(s, q) {
+  return sessionEntries(s).map(entry => ({...entry, hits: entry.blocks.filter(b => K.matchesFilter(q, s.label, entry.w?.label, b.label))})).filter(entry => entry.hits.length);
+}
+function searchPath(q, entries, w, b) {
+  if (!q || !w?.label) return '';
+  return entries.some(entry => entry.w !== w && entry.hits.some(hit => hit.label === b.label)) ? w.label : '';
+}
+function splitTag() {
+  const tag = el('span', 'split-tag'); tag.setAttribute('aria-hidden', 'true'); return tag;
+}
+function paneGesture(button, open) {
+  let typing = false;
+  button.onpointerdown = () => { typing = !!term.textarea && document.activeElement === term.textarea; };
+  button.onpointercancel = () => { typing = false; };
+  button.onclick = e => {
+    open();
+    if (typing && e.detail && !state.observe) term.focus();
+    typing = false;
+  };
+}
 function renderTree() {
   const root = $('tree'); root.replaceChildren();
   if (isPhone()) { renderPhoneTree(root); return; }
+  const q = $('list-search').value.trim(), folded = new Set(LS.get('folded', []));
   for (const s of state.tree) {
-    const box = el('div', 'session');
+    const entries = matchingEntries(s, q);
+    if (!entries.length && !K.matchesFilter(q, s.label)) continue;
+    const box = el('div', 'session'); box.dataset.session = s.id;
     const name = el('div', 'name');
-    name.append(el('span', 'label', s.label));
-    name.append(iconButton('+', `New terminal in ${s.label}`, () => send({t: 'new_terminal', session: s.id})));
-    name.append(iconButton('✎', `Rename session ${s.label}`, async () => {
-      const l = await ask({title: 'Rename session', label: 'Name', value: s.label, ok: 'Rename'});
-      if (l) send({t: 'rename_session', session: s.id, label: l});
-    }));
-    name.append(iconButton('✕', `Close session ${s.label}`, async () => {
-      if (await confirmAction({title: 'Close session?', message: `"${s.label}" and every terminal in it will end, and the programs running in them.`, ok: 'Close session'}))
-        send({t: 'destroy_session', session: s.id});
-    }));
+    const expanded = !!q || !folded.has(s.id);
+    const fold = el('button', 'label', s.label); fold.type = 'button'; fold.dataset.fold = s.id;
+    fold.setAttribute('aria-expanded', String(expanded)); fold.onclick = () => toggleSession(s.id);
+    name.append(fold, rowMenu('Session actions for ' + s.label, pop => sessionMenu(pop, s)));
     box.append(name);
-    for (const b of s.blocks) {
+    function blockRow(b, path) {
       const cur = state.current && state.current.block === b.id;
       const a = state.alerts.get(K.alertKey(s.id, b.id));
       const row = el('div', 'block' + (cur ? ' current' : '') + (a ? ' needs-input' : ''));
@@ -1045,48 +1178,57 @@ function renderTree() {
         open.append(dot);
       }
       open.append(document.createTextNode(b.label + (b.owner ? ' •' : '')));
+      if (path) open.append(el('span', 'dim', ' · ' + path));
       if (cur) open.setAttribute('aria-current', 'true');
       open.title = a ? a.body : (b.owner ? `A desktop or another client is using this terminal's size` : '');
-      open.onclick = () => openBlock(s.id, b.id);
+      paneGesture(open, () => openBlock(s.id, b.id));
       row.append(open);
-      row.append(iconButton('✎', `Rename terminal ${b.label}`, async () => {
-        const l = await ask({title: 'Rename terminal', label: 'Name', value: b.label, ok: 'Rename'});
-        if (l) send({t: 'rename_block', session: s.id, block: b.id, label: l});
+      row.append(rowMenu('Terminal actions for ' + b.label, pop => {
+        item(pop, 'Rename terminal…', async () => {
+          closePop(); const l = await ask({title: 'Rename terminal', label: 'Name', value: b.label, ok: 'Rename'});
+          if (l) send({t: 'rename_block', session: s.id, block: b.id, label: l});
+        }).disabled = !canManage();
+        const close = item(pop, 'Close terminal…', async () => {
+          closePop();
+          if (await confirmAction({title: 'Close terminal?', message: `The program running in "${b.label}" will end.`, ok: 'Close terminal'}))
+            send({t: 'close_block', session: s.id, block: b.id});
+        });
+        close.disabled = !canManage(); close.classList.add('danger');
       }));
-      row.append(iconButton('✕', `Close terminal ${b.label}`, async () => {
-        if (await confirmAction({title: 'Close terminal?', message: `The program running in "${b.label}" will end.`, ok: 'Close terminal'}))
-          send({t: 'close_block', session: s.id, block: b.id});
-      }));
-      box.append(row);
+      return row;
+    }
+    for (const {w, blocks, hits} of expanded ? entries : []) {
+      let parent = box;
+      if (blocks.length > 1) {
+        parent = el('div', 'pane-group'); parent.setAttribute('role', 'group');
+        parent.setAttribute('aria-label', 'Joined panes: ' + (w.label || blocks.map(b => b.label).join(', ')));
+        const label = el('div', 'group-name'); label.append(splitTag(), w.label || '');
+        parent.append(label); box.append(parent);
+      }
+      for (const b of hits) parent.append(blockRow(b, parent === box && searchPath(q, entries, w, b)));
     }
     root.append(box);
   }
-  if (!state.tree.length) root.append(el('div', 'dim', 'No sessions yet.'));
+  if (!root.childElementCount) root.append(el('div', 'dim pempty', listEmptyText(q)));
 }
 
-// The phone's session list, in Rex for iOS's shape: per session a small grey name that folds it, with
-// new-terminal and session buttons; under it one row per tab (Rex window) in an inset card. A row opens
-// the tab's focused terminal (keys.js `phoneTabs`). The search keeps the tabs whose names match.
+const expandedPhoneGroups = new Set();
 function renderPhoneTree(root) {
   const q = $('list-search').value.trim();
   const folded = new Set(LS.get('folded', []));
   let any = false;
   for (const s of state.tree) {
-    const labels = new Map(s.blocks.map(b => [b.id, b.label]));
-    const tabs = K.phoneTabs(s).filter(t => K.matchesFilter(q, t.label, s.label, ...t.blocks.map(id => labels.get(id))));
-    if (q && !tabs.length) continue;
+    const entries = matchingEntries(s, q);
+    if (!entries.length && !K.matchesFilter(q, s.label)) continue;
     any = true;
     const open = !!q || !folded.has(s.id);
     const box = el('section', 'psession'), head = el('div', 'phead');
+    box.dataset.session = s.id;
     const fold = el('button', 'pfold', '');
     fold.append(el('span', 'plabel', s.label), el('span', 'pchev', '›'));
     fold.setAttribute('aria-expanded', String(open));
-    fold.setAttribute('aria-label', `${s.label}, ${tabs.length} ${tabs.length === 1 ? 'tab' : 'tabs'}`);
-    fold.onclick = () => {
-      const f = new Set(LS.get('folded', []));
-      if (f.has(s.id)) f.delete(s.id); else f.add(s.id);
-      LS.set('folded', [...f].filter(id => state.tree.some(x => x.id === id))); renderTree();
-    };
+    fold.setAttribute('aria-label', `${s.label}, ${s.blocks.length} terminals`);
+    fold.dataset.fold = s.id; fold.onclick = () => toggleSession(s.id);
     head.append(fold, el('span', 'spacer'));
     head.append(iconButton('+', `New terminal in ${s.label}`, () => send({t: 'new_terminal', session: s.id})));
     const more = iconButton('⋯', `Session ${s.label}`, () => openPop(more, pop => sessionMenu(pop, s)));
@@ -1095,45 +1237,62 @@ function renderPhoneTree(root) {
     box.append(head);
     if (open) {
       const card = el('div', 'pcard');
-      for (const t of tabs) {
-        const cur = !!state.current && state.current.session === s.id && t.blocks.includes(state.current.block);
-        const alerts = t.blocks.map(b => state.alerts.get(K.alertKey(s.id, b))).filter(Boolean);
-        const row = el('button', 'prow' + (alerts.length ? ' needs-input' : ''));
-        const tile = el('span', 'tile' + (t.blocks.length > 1 ? ' stack' : ''), K.tileLetter(labels.get(t.open)));
-        tile.setAttribute('aria-hidden', 'true');
-        const text = el('span', 'ptext');
-        text.append(el('span', 'pname', t.label));
-        const sub = t.blocks.length > 1 ? `${t.blocks.length} panes · ${t.blocks.map(id => labels.get(id)).join(' · ')}` : (labels.get(t.open) !== t.label ? labels.get(t.open) : '');
-        if (sub) text.append(el('span', 'psub', sub));
-        row.append(tile, text);
-        if (alerts.length) {
-          const dot = el('span', 'sdot ' + (alerts.some(a => a.kind === 'error') ? 'error' : 'blocked'));
-          dot.setAttribute('aria-hidden', 'true'); row.append(dot); row.title = alerts[0].body;
+      for (const {w, blocks, hits} of entries) {
+        let parent = card;
+        if (blocks.length > 1 && !q) {
+          const key = JSON.stringify([s.id, w.id]), names = blocks.map(b => b.label).join(' · ');
+          const group = el('div', 'phone-group'), toggle = el('button', 'prow group-toggle');
+          const text = el('span', 'ptext'); text.append(el('span', 'pname', w.label || names));
+          if (w.label) text.append(el('span', 'psub', names));
+          toggle.append(splitTag(), text);
+          const alerts = blocks.map(b => state.alerts.get(K.alertKey(s.id, b.id))).filter(Boolean);
+          if (alerts.length) {
+            const dot = el('span', 'sdot ' + (alerts.some(a => a.kind === 'error') ? 'error' : 'blocked'));
+            dot.setAttribute('aria-hidden', 'true'); toggle.append(dot);
+          }
+          toggle.append(el('span', 'pchev', '›'));
+          toggle.setAttribute('aria-label', 'Joined panes: ' + names + (alerts.length ? `, ${alerts.length} alerts` : ''));
+          toggle.setAttribute('aria-expanded', String(expandedPhoneGroups.has(key)));
+          parent = el('div', 'group-panes'); parent.hidden = !expandedPhoneGroups.has(key);
+          toggle.onclick = () => {
+            if (parent.hidden) expandedPhoneGroups.add(key); else expandedPhoneGroups.delete(key);
+            parent.hidden = !parent.hidden; toggle.setAttribute('aria-expanded', String(!parent.hidden));
+          };
+          group.append(toggle, parent); card.append(group);
         }
-        row.append(el('span', 'pchev', '›'));
-        if (cur) row.setAttribute('aria-current', 'true');
-        row.onclick = () => openBlock(s.id, t.open);
-        card.append(row);
+        for (const b of hits) {
+          const a = state.alerts.get(K.alertKey(s.id, b.id));
+          const row = el('button', 'prow' + (a ? ' needs-input' : ''));
+          const tile = el('span', 'tile', K.tileLetter(b.label)); tile.setAttribute('aria-hidden', 'true');
+          const text = el('span', 'ptext'); text.append(el('span', 'pname', b.label));
+          const path = searchPath(q, entries, w, b);
+          if (path) text.append(el('span', 'psub', path));
+          row.append(tile, text);
+          if (a) { const dot = el('span', 'sdot ' + (a.kind === 'error' ? 'error' : 'blocked')); dot.setAttribute('aria-hidden', 'true'); row.append(dot); row.title = a.body; }
+          row.append(el('span', 'pchev', '›'));
+          if (state.current?.session === s.id && state.current.block === b.id) row.setAttribute('aria-current', 'true');
+          paneGesture(row, () => openBlock(s.id, b.id)); parent.append(row);
+        }
       }
       box.append(card);
     }
     root.append(box);
   }
-  if (!any) root.append(el('div', 'dim pempty', q ? 'Nothing matches.' : 'No sessions yet.'));
+  if (!any) root.append(el('div', 'dim pempty', listEmptyText(q)));
 }
 function sessionMenu(pop, s) {
-  item(pop, 'New terminal', () => { closePop(); send({t: 'new_terminal', session: s.id}); }).disabled = state.observe;
+  item(pop, 'New terminal', () => { closePop(); send({t: 'new_terminal', session: s.id}); }).disabled = !canManage();
   item(pop, 'Rename session…', async () => {
     closePop();
     const l = await ask({title: 'Rename session', label: 'Name', value: s.label, ok: 'Rename'});
     if (l) send({t: 'rename_session', session: s.id, label: l});
-  }).disabled = state.observe;
+  }).disabled = !canManage();
   const close = item(pop, 'Close session…', async () => {
     closePop();
     if (await confirmAction({title: 'Close session?', message: `"${s.label}" and every terminal in it will end, and the programs running in them.`, ok: 'Close session'}))
       send({t: 'destroy_session', session: s.id});
   });
-  close.disabled = state.observe; close.classList.add('danger');
+  close.disabled = !canManage(); close.classList.add('danger');
 }
 
 // ---- the phone's terminal screen: header, pane pill, switcher, ⋯ menu, swipes (V3) ----
@@ -1153,7 +1312,7 @@ function currentPaneInWindow(s, bid) {
   return {w, p: (w.panes || []).find(x => x.b === bid) || null};
 }
 function raiseIfFloating(sid, bid) {
-  if (state.observe) return;
+  if (!canManage()) return;
   const s = state.tree.find(x => x.id === sid);
   const {w, p} = s ? currentPaneInWindow(s, bid) : {w: null, p: null};
   if (!w || !p || !p.f || p.m) return;
@@ -1165,14 +1324,14 @@ function pickPane(sid, bid) {
   raiseIfFloating(sid, bid);
   if (state.current && state.current.session === sid && state.current.block === bid) return;
   openBlock(sid, bid);
-  if (!state.observe) {
+  if (canManage()) {
     state.ownFocus = {session: sid, block: bid, at: Date.now()};
     send({t: 'focus_block', session: sid, block: bid});
   }
 }
 function pickTab(sid, tab) {
   openBlock(sid, tab.open);
-  if (!state.observe && String(tab.id).startsWith('window:')) {
+  if (canManage() && String(tab.id).startsWith('window:')) {
     state.ownFocus = {session: sid, block: tab.open, at: Date.now()};
     send({t: 'focus_window', session: sid, window: tab.id});
   }
@@ -1204,8 +1363,8 @@ function renderPhoneChrome() {
   const {info, tab} = ct;
   $('ph-tile').textContent = K.tileLetter(info.b.label);
   $('ph-tile').classList.toggle('stack', tab.blocks.length > 1);
-  $('ph-tab').textContent = tab.label;
-  $('ph-ses').textContent = info.s.label;
+  $('ph-tab').textContent = info.b.label;
+  $('ph-ses').textContent = tab.label === info.b.label ? info.s.label : `${info.s.label} · ${tab.label}`;
   const marks = $('pill-marks'); marks.replaceChildren();
   marks.hidden = tab.blocks.length < 2;
   tab.blocks.forEach((id, i) => {
@@ -1214,10 +1373,10 @@ function renderPhoneChrome() {
     m.type = 'button';
     m.setAttribute('aria-label', `Pane ${i + 1} of ${tab.blocks.length}: ${label}`);
     if (id === info.b.id) m.setAttribute('aria-current', 'true');
-    m.onclick = () => pickPane(info.s.id, id);
+    paneGesture(m, () => pickPane(info.s.id, id));
     marks.append(m);
   });
-  $('pill-add').disabled = state.observe;
+  $('pill-add').disabled = !canManage();
 }
 // `+` splits the pane on screen and starts a shell on its right, as Rex for iOS's does.
 $('pill-add').onclick = () => splitPane(false);
@@ -1225,7 +1384,7 @@ $('pill-add').onclick = () => splitPane(false);
 // (owner, 2026-12-05; keys.js `paneSizeRequests`). Rex applies a size only when no other client owns
 // the terminal, so a layout Rex.app shows keeps Rex.app's sizes.
 function notePaneChange(ses, w) {
-  if (!ses || !w || state.observe) { state.pendingSize = null; return; }
+  if (!ses || !w || !canManage()) { state.pendingSize = null; return; }
   const sizes = new Map(split.sizes);
   if (state.current && state.current.session === ses.id && state.cols > 0 && state.rows > 0) sizes.set(state.current.block, {cols: state.cols, rows: state.rows});
   const grid = K.windowGrid(w, sizes);
@@ -1233,7 +1392,7 @@ function notePaneChange(ses, w) {
 }
 function sizeChangedPanes() {
   const ps = state.pendingSize; if (!ps) return;
-  if (Date.now() - ps.at > 5000 || state.observe) { state.pendingSize = null; return; }
+  if (Date.now() - ps.at > 5000 || !canManage()) { state.pendingSize = null; return; }
   const ses = state.tree.find(x => x.id === ps.session);
   const w = ses && (ses.windows || []).find(x => x.id === ps.win);
   if (!w) return;
@@ -1245,13 +1404,13 @@ function sizeChangedPanes() {
   for (const r of reqs) { split.sizes.delete(r.b); send({t: 'size_pane', session: ps.session, block: r.b, cols: r.cols, rows: r.rows}); }
 }
 function splitPane(below) {
-  const info = currentInfo(); if (!info || state.observe) return;
+  const info = currentInfo(); if (!info || !canManage()) return;
   state.pendingNew = {session: info.s.id, count: info.s.blocks.length, viewGen: state.viewGen, at: Date.now(), anchor: info.b.id};
   notePaneChange(info.s, K.windowOf(info.s, info.b.id));
   send({t: 'split', session: info.s.id, block: info.b.id, below: !!below});
 }
 function newTab() {
-  const info = currentInfo(); if (!info || state.observe) return;
+  const info = currentInfo(); if (!info || !canManage()) return;
   state.pendingNew = {session: info.s.id, count: info.s.blocks.length, viewGen: state.viewGen, at: Date.now()};
   send({t: 'new_terminal', session: info.s.id});
 }
@@ -1260,23 +1419,29 @@ function newTab() {
 // session's name and a dot per session. Choosing a dot (or swiping the grid) shows that session's tabs.
 const sw = {session: null};
 function openSwitcher() {
-  const info = currentInfo(); if (!info) return;
+  const info = currentInfo(); if (!info || $('switcher').open) return;
+  if (!history.state?.switcher) history.pushState({rweb: 'term', switcher: true}, '');
   closePop();
   sw.session = info.s.id;
   try { term.blur(); } catch {}
-  $('switcher').hidden = false;
+  $('switcher').showModal();
   renderSwitcher();
   const cur = $('sw-grid').querySelector('[aria-current="true"]') || $('sw-close'); cur.focus();
 }
-function closeSwitcher() { if ($('switcher').hidden) return; $('switcher').hidden = true; clearTimeout(peekTimer); $('ph-title').focus(); }
+function closeSwitcher() {
+  if (!$('switcher').open) return;
+  $('switcher').close(); clearTimeout(peekTimer); $('ph-title').focus();
+  if (history.state?.switcher) history.back();
+}
 function renderSwitcher() {
-  if ($('switcher').hidden) return;
+  if (!$('switcher').open) return;
   const s = state.tree.find(x => x.id === sw.session);
   if (!s) { closeSwitcher(); return; }
+  const focused = document.activeElement.dataset.switchTarget;
   const grid = $('sw-grid'); grid.replaceChildren();
   for (const t of K.phoneTabs(s)) {
     const cur = !!state.current && state.current.session === s.id && t.blocks.includes(state.current.block);
-    const card = el('button', 'swcard'); card.type = 'button';
+    const card = el('button', 'swcard'); card.type = 'button'; card.dataset.switchTarget = t.id;
     const peek = el('div', 'peek'); peek.dataset.session = s.id; peek.dataset.block = t.open; peek.append(el('div', 'ptxt'));
     const cap = el('div', 'swcap');
     const tile = el('span', 'tile' + (t.blocks.length > 1 ? ' stack' : ''), K.tileLetter(blockLabel(s, t.open)));
@@ -1294,11 +1459,16 @@ function renderSwitcher() {
   const dots = $('sw-dots'); dots.replaceChildren();
   state.tree.forEach((x, i) => {
     const d = el('button', 'swdot'); d.type = 'button'; d.setAttribute('role', 'tab');
+    d.dataset.switchTarget = 'session:' + x.id;
     d.setAttribute('aria-label', `${x.label} (session ${i + 1} of ${state.tree.length})`);
     d.setAttribute('aria-selected', String(x.id === s.id));
     d.onclick = () => { sw.session = x.id; renderSwitcher(); };
     dots.append(d);
   });
+  if (focused) {
+    const buttons = $('switcher').querySelectorAll('[data-switch-target]');
+    ([...buttons].find(b => b.dataset.switchTarget === focused) || $('sw-close')).focus({preventScroll: true});
+  }
   requestPeeks();
 }
 function switcherStep(dir) {
@@ -1312,7 +1482,7 @@ const peeks = new Map();                 // alertKey(session, block) -> {text, a
 let peekTimer = 0;
 function requestPeeks() {
   clearTimeout(peekTimer);
-  if ($('switcher').hidden || !link.healthy) return;
+  if (!$('switcher').open || !link.healthy) return;
   const now = Date.now();
   // At most PEEK_MAX cards a round: a session with many tabs costs no more than a few reads a second.
   for (const p of [...$('sw-grid').querySelectorAll('.peek')].slice(0, PEEK_MAX)) {
@@ -1332,19 +1502,26 @@ function showPeek(m) {
 function peekText(p, text) { const t = p.querySelector('.ptxt'); if (t) t.textContent = text; }
 $('ph-title').onclick = () => openSwitcher();
 $('sw-close').onclick = () => closeSwitcher();
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('switcher').hidden) { e.preventDefault(); closeSwitcher(); } });
+$('switcher').addEventListener('cancel', e => { e.preventDefault(); closeSwitcher(); });
+$('switcher').addEventListener('keydown', e => {
+  if (e.key !== 'Tab') return;
+  const buttons = $('switcher').querySelectorAll('button'), first = buttons[0], last = buttons[buttons.length - 1];
+  if (e.shiftKey ? e.target === first : e.target === last) {
+    e.preventDefault(); (e.shiftKey ? last : first).focus();
+  }
+});
 
 // The phone's ⋯ menu, grouped as Rex for iOS groups it: the pane, the tab, the terminal's text and
 // files, settings, the session.
 function dockPane(s, w, bid) {
-  if (!s || !w || state.observe) return;
+  if (!s || !w || !canManage()) return;
   const anchor = K.splitPanes(w).tiled[0];
   if (!anchor || anchor.b === bid) return;
   notePaneChange(s, w);
   send({t: 'move_pane', session: s.id, block: bid, anchor: anchor.b, side: 'right'});
 }
 function newFloatingPane(s, w) {
-  if (!s || state.observe) return;
+  if (!s || !canManage()) return;
   state.pendingNew = {session: s.id, count: s.blocks.length, viewGen: state.viewGen, at: Date.now()};
   notePaneChange(s, w);
   send({t: 'float_new', session: s.id, ...(w ? {window: w.id} : {})});
@@ -1357,15 +1534,15 @@ function buildMovePaneMenu(pop, s, b) {
     item(pop, `Swap with ${o.label}`, () => {
       closePop(); notePaneChange(s, w);
       send({t: 'swap_panes', session: s.id, block: b.id, other: o.id});
-    }).disabled = state.observe;
+    }).disabled = !canManage();
     item(pop, `Move right of ${o.label}`, () => {
       closePop(); notePaneChange(s, w);
       send({t: 'move_pane', session: s.id, block: b.id, anchor: o.id, side: 'right'});
-    }).disabled = state.observe;
+    }).disabled = !canManage();
     item(pop, `Move below ${o.label}`, () => {
       closePop(); notePaneChange(s, w);
       send({t: 'move_pane', session: s.id, block: b.id, anchor: o.id, side: 'bottom'});
-    }).disabled = state.observe;
+    }).disabled = !canManage();
   }
 }
 function phoneMore(pop) {
@@ -1375,16 +1552,16 @@ function phoneMore(pop) {
     const {s, b} = info;
     const {w, p} = currentPaneInWindow(s, b.id);
     const fl = w ? K.floatingLayers(w) : {visible: [], minimized: []};
-    item(pop, 'Close pane…', async () => { closePop(); if (await confirmAction({title: 'Close this pane?', message: `The program running in "${b.label}" will end.`, ok: 'Close pane'})) send({t: 'close_block', session: s.id, block: b.id}); }).disabled = state.observe;
-    item(pop, 'Rename pane…', async () => { closePop(); const l = await ask({title: 'Rename pane', label: 'Name', value: b.label, ok: 'Rename'}); if (l) send({t: 'rename_block', session: s.id, block: b.id, label: l}); }).disabled = state.observe;
-    if (s.blocks.length > 1) item(pop, 'Move pane…', () => { closePop(); openPop($('more'), p2 => buildMovePaneMenu(p2, s, b), 'Move pane'); }).disabled = state.observe;
+    item(pop, 'Close pane…', async () => { closePop(); if (await confirmAction({title: 'Close this pane?', message: `The program running in "${b.label}" will end.`, ok: 'Close pane'})) send({t: 'close_block', session: s.id, block: b.id}); }).disabled = !canManage();
+    item(pop, 'Rename pane…', async () => { closePop(); const l = await ask({title: 'Rename pane', label: 'Name', value: b.label, ok: 'Rename'}); if (l) send({t: 'rename_block', session: s.id, block: b.id, label: l}); }).disabled = !canManage();
+    if (s.blocks.length > 1) item(pop, 'Move pane…', () => { closePop(); openPop($('more'), p2 => buildMovePaneMenu(p2, s, b), 'Move pane'); }).disabled = !canManage();
     if (p && p.f) {
-      if (w && K.splitPanes(w).tiled.length > 0) item(pop, 'Dock pane', () => { closePop(); dockPane(s, w, b.id); }).disabled = state.observe;
+      if (w && K.splitPanes(w).tiled.length > 0) item(pop, 'Dock pane', () => { closePop(); dockPane(s, w, b.id); }).disabled = !canManage();
       item(pop, p.m ? 'Restore floating pane' : 'Minimize floating pane', () => {
         closePop(); send({t: 'layer', session: s.id, block: b.id, action: p.m ? 'restore' : 'minimize'});
-      }).disabled = state.observe;
+      }).disabled = !canManage();
     } else if (p) {
-      item(pop, 'Float pane', () => { closePop(); notePaneChange(s, w); send({t: 'float', session: s.id, block: b.id}); }).disabled = state.observe;
+      item(pop, 'Float pane', () => { closePop(); notePaneChange(s, w); send({t: 'float', session: s.id, block: b.id}); }).disabled = !canManage();
     }
     for (const ml of fl.minimized) {
       const first = ml.panes.find(x => x.t !== false) || ml.panes[0];
@@ -1392,23 +1569,23 @@ function phoneMore(pop) {
       const name = first.l || blockLabel(s, first.b) || 'floating pane';
       item(pop, `Restore ${name}`, () => {
         closePop(); send({t: 'layer', session: s.id, block: first.b, action: 'restore'}); openBlock(s.id, first.b);
-      }).disabled = state.observe;
+      }).disabled = !canManage();
     }
     rule();
-    item(pop, 'Split right', () => { closePop(); splitPane(false); }).disabled = state.observe;
-    item(pop, 'Split below', () => { closePop(); splitPane(true); }).disabled = state.observe;
-    item(pop, 'New floating pane', () => { closePop(); newFloatingPane(s, w); }).disabled = state.observe;
-    item(pop, 'New tab', () => { closePop(); newTab(); }).disabled = state.observe;
+    item(pop, 'Split right', () => { closePop(); splitPane(false); }).disabled = !canManage();
+    item(pop, 'Split below', () => { closePop(); splitPane(true); }).disabled = !canManage();
+    item(pop, 'New floating pane', () => { closePop(); newFloatingPane(s, w); }).disabled = !canManage();
+    item(pop, 'New tab', () => { closePop(); newTab(); }).disabled = !canManage();
     rule();
   }
   buildActions(pop);
   rule();
-  item(pop, 'Settings…', () => { closePop(); openPop($('more'), buildSettings, 'Settings'); }, 'pop-settings');
+  item(pop, 'Settings…', () => showSettings($('more')), 'pop-settings');
   if (info) {
     rule();
-    item(pop, 'Rename session…', async () => { closePop(); const l = await ask({title: 'Rename session', label: 'Name', value: info.s.label, ok: 'Rename'}); if (l) send({t: 'rename_session', session: info.s.id, label: l}); }).disabled = state.observe;
+    item(pop, 'Rename session…', async () => { closePop(); const l = await ask({title: 'Rename session', label: 'Name', value: info.s.label, ok: 'Rename'}); if (l) send({t: 'rename_session', session: info.s.id, label: l}); }).disabled = !canManage();
     const cs = item(pop, 'Close session…', async () => { closePop(); if (await confirmAction({title: 'Close session?', message: `"${info.s.label}" and every terminal in it will end, and the programs running in them.`, ok: 'Close session'})) send({t: 'destroy_session', session: info.s.id}); });
-    cs.disabled = state.observe; cs.classList.add('danger');
+    cs.disabled = !canManage(); cs.classList.add('danger');
   }
   updateControls();
 }
@@ -1448,17 +1625,20 @@ onSwipe($('bar'), dir => {
 onSwipe($('sw-grid'), dir => switcherStep(dir));
 
 function updateControls() {
-  $('new-session').disabled = state.observe;
-  { const eye = $('list-eye'); eye.setAttribute('aria-pressed', String(state.observe)); eye.disabled = state.locked; eye.title = state.locked ? 'View only (locked by the server)' : 'View only'; }
+  $('new-session').disabled = !canManage();
+  $('new-session').title = canManage() ? '' : whyNot();
+  $('tab-add').disabled = $('pill-add').disabled = !canManage();
+  { const eye = $('list-eye'); eye.setAttribute('aria-pressed', String(state.observe)); eye.disabled = state.locked || !available(); eye.title = state.locked ? 'View only (locked by the server)' : 'View only'; }
   $('menu').setAttribute('aria-expanded', String($('list').classList.contains('open')));
-  const fit = $('pop-fit'); if (fit) fit.disabled = !ready() || state.observe;
-  const ro = $('pop-ro'); if (ro) { ro.setAttribute('aria-pressed', String(state.observe)); ro.disabled = state.locked; ro.textContent = state.locked ? 'View only (locked by the server)' : 'View only'; }
+  const fit = $('pop-fit'); if (fit) fit.disabled = !ready() || !canManage();
+  const ro = $('pop-ro'); if (ro) { ro.setAttribute('aria-pressed', String(state.observe)); ro.disabled = state.locked || !available(); ro.textContent = state.locked ? 'View only (locked by the server)' : 'View only'; }
   const hi = $('pop-hist'); if (hi) hi.disabled = !ready() || state.historyRows === 0;
 }
 
 // `restoring`: reopening the terminal this device had open (see `openRetry`), not the person's choice.
 // `fromAlert`: switched from an alert toast; do not auto-focus and wait for `opened` before typing.
 function openBlock(session, block, restoring, fromAlert) {
+  if (!available()) { notice('Not connected: terminal not opened'); return; }
   lastFit = '';
   if (restoring) startRestore(); else stopRestore();
   state.pendingNew = null;
@@ -1478,7 +1658,7 @@ function openBlock(session, block, restoring, fromAlert) {
 }
 // Reopen the terminal this device had open last, once the tree says it still exists.
 function maybeRestore() {
-  if (state.tried) return;
+  if (state.tried || !available()) return;
   state.tried = true;
   const last = LS.get('last', null);
   if (!last || state.current) return;
@@ -1508,7 +1688,7 @@ function splitMove(dir) {
   if (to) pickPane(sw.info.s.id, to);
 }
 function splitSwap(dir) {
-  if (state.observe) return;
+  if (!canManage()) return;
   const sw = splitWindow(); if (!sw || !sw.w) return;
   const {tiled} = K.splitPanes(sw.w);
   const to = K.paneToward(tiled.filter(p => p.t !== false), state.current.block, dir);
@@ -1542,7 +1722,16 @@ function renderSplit() {
   if (w && !live) document.documentElement.dataset.splitWhy = split.enlarged ? 'enlarged' : split.why; else delete document.documentElement.dataset.splitWhy;
   const sp = w ? K.splitPanes(w) : null;
   const fl = w ? K.floatingLayers(w) : {visible: [], minimized: []};
-  $('tab-split').hidden = !(w && split.enlarged && (sp.tiled.length + sp.floating.length) > 1 && !isPhone());
+  const fallback = $('tab-split');
+  fallback.hidden = !(w && !live && sp.tiled.length + sp.floating.length > 1);
+  if (!fallback.hidden) {
+    const why = split.enlarged ? 'enlarged' : split.why;
+    const reason = {setting: 'One-pane layout is selected.', terminal: 'This renderer shows one pane at a time.',
+      small: 'The available space is too small to show every pane.', many: 'This window has too many panes to show at once.',
+      enlarged: 'This pane is enlarged.', unknown: 'Waiting for pane sizes.'}[why] || 'Waiting for the terminal.';
+    fallback.title = 'Joined in Rex. ' + reason;
+    fallback.setAttribute('aria-label', fallback.title + ' Show options');
+  }
   const keep = new Set();
   if (live) {
     const W = stage.clientWidth, H = stage.clientHeight, sid = sw.info.s.id, cur = sw.info.b.id;
@@ -1564,9 +1753,9 @@ function renderSplit() {
       hdr._pane = p; hdr._sid = sid; hdr._layer = layer || null; hdr._box = box;
       hdr.querySelector('.plabel').textContent = p.l || blockLabel(sw.info.s, p.b) || 'pane';
       const minb = hdr.querySelector('.pmin'), dockb = hdr.querySelector('.pdock');
-      minb.hidden = !p.f || state.observe;
+      minb.hidden = !p.f || !canManage();
       minb.onclick = e => { e.stopPropagation(); send({t: 'layer', session: sid, block: p.b, action: 'minimize'}); };
-      dockb.hidden = !p.f || state.observe || tiled.length === 0;
+      dockb.hidden = !p.f || !canManage() || tiled.length === 0;
       dockb.onclick = e => { e.stopPropagation(); dockPane(sw.info.s, w, p.b); };
       hdr.querySelector('.pbig').onclick = e => { e.stopPropagation(); splitEnlarge(p.b); };
       hdr.onclick = () => { if (suppressHdrClick) return; if (p.t !== false) pickPane(sid, p.b); };
@@ -1594,7 +1783,7 @@ function renderSplit() {
       frame.classList.toggle('focused', layer.panes.some(p => p.b === cur));
       place(frame, {x: lx, y: ly, w: Math.max(0, lw), h: Math.max(0, lh)}, layer.z);
       for (const p of layer.panes) drawPane(p, layer.z + 1, layer);
-      if (!state.observe && layer.panes.length) {
+      if (canManage() && layer.panes.length) {
         const rkey = 'fresize:' + layer.i;
         keep.add(rkey);
         const rz = splitPart(stage, 'fresize', rkey, () => el('div', 'fresize'));
@@ -1604,7 +1793,7 @@ function renderSplit() {
       }
     }
     // The tiled layer's borders, to drag (S6). Not in observe mode.
-    if (!state.observe) for (const spItem of w.splits || []) {
+    if (canManage()) for (const spItem of w.splits || []) {
       if (spItem.layer) continue;
       const sides = K.splitSides(spItem, tiled); if (!sides) continue;
       const key = 'border:' + spItem.id;
@@ -1633,7 +1822,7 @@ function renderSplit() {
       chip.title = `Restore floating pane: ${names}`;
       chip.onclick = () => {
         if (!first) return;
-        if (!state.observe) {
+        if (canManage()) {
           notePaneChange(sw.info.s, w);
           send({t: 'layer', session: sw.info.s.id, block: first.b, action: 'restore'});
         }
@@ -1655,6 +1844,7 @@ function place(n, b, z) {
   for (const [k, v] of [['left', b.x + 'px'], ['top', b.y + 'px'], ['width', b.w + 'px'], ['height', b.h + 'px'], ['z-index', String(z)]]) n.style.setProperty(k, v, 'important');
 }
 // ---- pane views: one pane socket and one wterm each ----
+const pausedPanes = new Map(); // Token streams need a tap even if the layout is redrawn.
 function ensurePaneView(sid, bid) {
   const had = split.views.get(bid);
   if (had && had.sid === sid) return had;
@@ -1673,50 +1863,72 @@ function ensurePaneView(sid, bid) {
     else if (typing) term.focus();
   };
   cover.ondblclick = () => splitEnlarge(bid);
-  const v = {sid, bid, host, body: null, el: body, term: null, ws: null, opened: false, retry: 0, timer: 0, closed: false};
+  const badge = el('div', 'pane-health'), label = el('span'), retry = el('button', '', 'Retry pane');
+  badge.hidden = true; label.setAttribute('role', 'status'); retry.type = 'button'; badge.append(label, retry); host.append(badge);
+  const key = JSON.stringify([sid, bid]);
+  const v = {sid, bid, key, host, badge, label, retryButton: retry, body: null, el: body, term: null, ws: null, opened: false, retry: 0, timer: 0, closed: false, received: pausedPanes.get(key) || 0};
+  retry.onclick = () => { if (v.term && !v.ws) paneConnect(v); };
   split.views.set(bid, v);
   // wterm takes the keyboard as it starts, before its promise settles: give it back to the focused pane,
   // and never take it. On a touch screen it is given back only when the page's input box is what lost
   // it, so a tap on another pane keeps the keyboard up (iPad simulator, 2026-12-05).
-  host.addEventListener('focusin', e => {
-    const back = focusOnOpen() || (!!term.textarea && e.relatedTarget === term.textarea);
+  body.addEventListener('focusin', e => {
+    const previous = e.relatedTarget;
     try { e.target.blur(); } catch {}
-    if (split.live && back) term.focus();
+    if (split.live && previous?.isConnected && !host.contains(previous)) previous.focus({preventScroll: true});
   });
   window.makeWtermTerminal(body, {fontSize: state.fontSize}).then(t => {
     if (v.closed) { try { t.wt.destroy(); } catch {} return; }
     v.term = t; t.onData(() => {});                      // nothing typed here: typing goes to the focused pane
     if (t.textarea) { t.textarea.tabIndex = -1; t.textarea.readOnly = true; }
     if (state.termTheme) t.options.theme = state.termTheme;
-    paneConnect(v);
+    if (state.tokenMode && (pausedPanes.has(key) || !available())) panePaused(v);
+    else paneConnect(v);
   }).catch(e => { console.warn('pane view', e); });
   return v;
+}
+function panePaused(v) {
+  v.opened = false; v.badge.hidden = false; v.retryButton.disabled = false;
+  v.label.textContent = v.received ? 'Paused · last received ' + new Date(v.received).toLocaleTimeString() : 'Paused · no snapshot received';
+  if (state.tokenMode) pausedPanes.set(v.key, v.received);
 }
 function paneConnect(v) {
   clearTimeout(v.timer); v.timer = 0;
   if (v.closed) return;
   const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${location.pathname.replace(/[^/]*$/, '')}ws${location.search}`);
-  ws.binaryType = 'arraybuffer'; v.ws = ws; v.opened = false;
+  ws.binaryType = 'arraybuffer'; v.ws = ws; v.opened = false; v.checked = false;
+  v.retryButton.disabled = true; v.lastRx = performance.now(); v.awaitSnapshot = v.lastRx;
   let first = true;
   ws.onmessage = ev => {
     if (v.ws !== ws || v.closed) return;
+    v.lastRx = performance.now();
     if (first) {
       first = false;
-      if (state.tokenMode && !K.looksLikeRweb(ev.data)) { try { ws.close(); } catch {} return; }
+      if (state.tokenMode && !K.looksLikeRweb(ev.data)) { ws.close(); return; }
+      v.checked = true;
       ws.send(JSON.stringify({t: 'pane'})); ws.send(JSON.stringify({t: 'open', session: v.sid, block: v.bid}));
     }
-    if (typeof ev.data !== 'string') { if (v.opened) v.term.write(new Uint8Array(ev.data)); return; }
+    if (typeof ev.data !== 'string') {
+      if (v.opened) {
+        if (v.awaitSnapshot !== null) v.term.reset();
+        v.term.write(new Uint8Array(ev.data)); v.received = Date.now();
+        v.awaitSnapshot = null; v.badge.hidden = true; v.retry = 0; pausedPanes.delete(v.key);
+      }
+      return;
+    }
     let m; try { m = JSON.parse(ev.data); } catch { return; }
     if (m.t === 'opened' && m.session === v.sid && m.block === v.bid) {
-      v.opened = true; v.retry = 0;
+      v.opened = true; v.awaitSnapshot = performance.now();
       split.sizes.set(v.bid, {cols: m.cols, rows: m.rows});
       v.term.resize(m.cols, m.rows); fitPaneView(v);
-    }
+    } else if (m.t === 'closed' || m.t === 'error' && m.for === 'open' || m.t === 'rex' && !m.up) ws.close();
   };
   ws.onclose = () => {
     if (v.ws !== ws || v.closed) return;
-    v.opened = false; v.retry = Math.min(8000, (v.retry || 250) * 2);
-    v.timer = setTimeout(() => paneConnect(v), v.retry);
+    v.ws = null; panePaused(v);
+    if (state.tokenMode) return;
+    v.retry = Math.min(8000, (v.retry || 250) * 2);
+    v.timer = setTimeout(() => { if (!state.tokenMode) paneConnect(v); else panePaused(v); }, v.retry);
   };
 }
 function fitPaneView(v) { if (v.term && v.body) v.term.fitFont(state.fontSize, v.body.w, v.body.h); }
@@ -1727,12 +1939,26 @@ function closePaneView(v) {
   v.host.remove();
   if (split.views.get(v.bid) === v) split.views.delete(v.bid);
 }
-setInterval(() => { for (const v of split.views.values()) if (v.ws && v.ws.readyState === 1) v.ws.send('{"t":"ping"}'); }, 3000);
-$('tab-split').onclick = () => splitEnlarge(null);
+setInterval(() => {
+  const now = performance.now();
+  for (const v of split.views.values()) {
+    if (!v.ws) continue;
+    if (now - v.lastRx > 8000 || v.awaitSnapshot !== null && now - v.awaitSnapshot > 8000) v.ws.close();
+    else if (v.checked && v.ws.readyState === 1) v.ws.send('{"t":"ping"}');
+  }
+}, 3000);
+$('tab-split').onclick = () => openPop($('tab-split'), pop => {
+  const btn = $('tab-split'); pop.append(el('p', 'split-reason', btn.title));
+  if (split.enlarged) item(pop, 'Show the split', () => { closePop(); splitEnlarge(null); });
+  else if (split.why === 'setting' || split.why === 'terminal') item(pop, 'Open settings', () => { closePop(); showSettings(btn); });
+  else if (split.why === 'small' && $('list').classList.contains('open')) item(pop, 'Hide sidebar for more space', () => { closePop(); setList(false); });
+  const sw = splitWindow();
+  for (const p of sw?.w?.panes || []) if (p.t !== false && p.b !== sw.info.b.id) item(pop, 'View ' + blockLabel(sw.info.s, p.b), () => { closePop(); openBlock(sw.info.s.id, p.b); });
+});
 // Dragging a border: the handle follows the pointer and the ratio goes to Rex on release
 // (`resize_split`, `session.resize_pane`); the next tree draws the panes at their new rects.
 $('stage').addEventListener('pointerdown', e => {
-  const bd = e.target.closest && e.target.closest('.pborder'); if (!bd || state.observe) return;
+  const bd = e.target.closest && e.target.closest('.pborder'); if (!bd || !canManage()) return;
   e.preventDefault();
   const sp = bd._sp, stage = $('stage'), rect = stage.getBoundingClientRect();
   const W = stage.clientWidth, H = stage.clientHeight, id = e.pointerId;
@@ -1760,7 +1986,7 @@ $('stage').addEventListener('pointerdown', e => {
 
 // C3: dragging a floating layer's corner handle resizes the layer (`place_layer`).
 $('stage').addEventListener('pointerdown', e => {
-  const rz = e.target.closest && e.target.closest('.fresize'); if (!rz || state.observe) return;
+  const rz = e.target.closest && e.target.closest('.fresize'); if (!rz || !canManage()) return;
   e.preventDefault();
   const layer = rz._layer, frame = rz._frame, sid = rz._sid;
   const stage = $('stage'), W = stage.clientWidth, H = stage.clientHeight, id = e.pointerId;
@@ -1795,7 +2021,7 @@ $('stage').addEventListener('pointerdown', e => {
 $('stage').addEventListener('pointerdown', e => {
   if (e.button && e.button !== 0) return;
   if (e.target.closest && e.target.closest('.phdr button')) return;
-  const hdr = e.target.closest && e.target.closest('.phdr'); if (!hdr || state.observe || !hdr._pane) return;
+  const hdr = e.target.closest && e.target.closest('.phdr'); if (!hdr || !canManage() || !hdr._pane) return;
   const p = hdr._pane, sid = hdr._sid, layer = hdr._layer;
   const stage = $('stage'), rect = stage.getBoundingClientRect();
   const W = stage.clientWidth, H = stage.clientHeight, id = e.pointerId;
@@ -1832,7 +2058,9 @@ $('stage').addEventListener('pointerdown', e => {
       }
     }
     if (hitPane) {
-      if (!dropEl) { dropEl = el('div', 'dropzone'); dropEl.dataset.b = 'dropzone'; stage.append(dropEl); }
+      if (!dropEl) { dropEl = el('div', 'dropzone'); dropEl.append(el('span', 'drop-caption')); dropEl.dataset.b = 'dropzone'; }
+      if (!dropEl.isConnected) stage.append(dropEl);
+      dropEl.firstChild.textContent = hitPane.zone === 'center' ? 'Swap panes' : 'Split ' + hitPane.zone;
       place(dropEl, K.dropHighlightBox(hitPane.box, hitPane.zone), 95);
     } else {
       if (dropEl) { dropEl.remove(); dropEl = null; }
@@ -1873,41 +2101,86 @@ $('stage').addEventListener('pointerdown', e => {
   window.addEventListener('pointermove', move); window.addEventListener('pointerup', end); window.addEventListener('pointercancel', end);
 });
 
-// C2: dragging tabs in #tabs reorders Rex windows (`move_tab`).
+// A tab represents a terminal block. Reordering on the strip moves its window,
+// but dropping onto the stage moves only that block, leaving its siblings in place.
+function tabSplitTarget(stage, under, x, y, sw, source) {
+  if (!sw.w || !stage.contains(under) || under.closest('.fchips, .fresize, .pborder')) return null;
+  const cur = sw.info.b.id, W = stage.clientWidth, H = stage.clientHeight;
+  const pane = under.closest('.pview, .phdr, .pholder');
+  const bid = split.live ? (pane ? pane.dataset.b : $('term').contains(under) ? cur : null) : cur;
+  if (!bid || bid === source) return null;
+  const anchor = K.splitPanes(sw.w).tiled.find(p => p.b === bid && p.t !== false);
+  if (!anchor) return null;
+  const box = split.live ? K.paneBox(anchor.r, W, H) : {x: 0, y: 0, w: W, h: H};
+  const rect = stage.getBoundingClientRect(), side = K.dropZone(x - rect.left, y - rect.top, box);
+  return side && side !== 'center' ? {anchor: bid, side, box} : null;
+}
 $('tabs').addEventListener('pointerdown', e => {
-  if (e.button && e.button !== 0) return;
-  const btn = e.target.closest && e.target.closest('button'); if (!btn || state.observe || !btn.dataset.win) return;
-  const info = currentInfo(); if (!info || !Array.isArray(info.s.windows) || info.s.windows.length < 2) return;
-  const winIds = info.s.windows.map(w => w.id), draggedWin = btn.dataset.win, id = e.pointerId;
-  const x0 = e.clientX, y0 = e.clientY;
-  let started = false, target = null;
-  const clearMarks = () => { for (const b of $('tabs').querySelectorAll('button')) b.classList.remove('drop-before', 'drop-after'); };
-  const move = ev => {
-    if (ev.pointerId !== id) return;
-    if (!started) {
-      if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < 8) return;
-      started = true;
-    }
-    clearMarks(); target = null;
+  const btn = e.target.closest('button[data-block]'), info = currentInfo();
+  if (!btn || !e.isPrimary || e.button !== 0 || !canManage() || !info || !btn.dataset.win) return;
+  const sid = info.s.id, source = btn.dataset.block, draggedWin = btn.dataset.win;
+  const viewGen = state.viewGen, stage = $('stage'), id = e.pointerId;
+  let started = false, preview = null, marked = null, cancelled = false;
+  function clear() {
+    if (marked) { marked.classList.remove('drop-before', 'drop-after'); marked = null; }
+    $('tab-destination').textContent = '';
+    if (preview) { preview.remove(); preview = null; }
+  }
+  function target(ev) {
+    const sw = splitWindow();
+    if (cancelled || !sw || !ready() || !canManage() || state.viewGen !== viewGen || sw.info.s.id !== sid || isPhone()) return null;
+    if (K.windowOf(sw.info.s, source)?.id !== draggedWin) return null;
     const under = document.elementFromPoint(ev.clientX, ev.clientY);
-    const over = under && under.closest ? under.closest('#tabs button') : null;
-    if (!over || !over.dataset.win || over.dataset.win === draggedWin) return;
-    const r = over.getBoundingClientRect();
-    const afterHalf = ev.clientX > r.left + r.width / 2;
-    const t = K.tabReorderTarget(winIds, draggedWin, over.dataset.win, afterHalf);
-    if (t) { target = t; over.classList.add(afterHalf ? 'drop-after' : 'drop-before'); }
-  };
-  const end = ev => {
-    if (ev.pointerId !== id) return;
-    window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', end); window.removeEventListener('pointercancel', end);
-    clearMarks();
-    if (!started) return;
-    suppressTabClick = true; setTimeout(() => { suppressTabClick = false; }, 50);
-    if (ev.type === 'pointerup' && target) {
-      send({t: 'move_tab', session: info.s.id, window: target.window, ...(target.before ? {before: target.before} : {})});
+    if (!under) return null;
+    const over = under.closest('#tabs button') || under.closest('.split-tabs')?.querySelector('button');
+    if (over) {
+      const r = over.getBoundingClientRect(), after = ev.clientX > r.left + r.width / 2;
+      const tab = K.tabReorderTarget(sw.info.s.windows.map(w => w.id), draggedWin, over.dataset.win, after);
+      if (!tab) return null;
+      const members = [...$('tabs').querySelectorAll('[data-win]')].filter(t => t.dataset.win === over.dataset.win);
+      const edge = after ? members.at(-1) : members[0];
+      const label = sw.info.s.windows.find(w => w.id === over.dataset.win)?.label || members.map(t => t.textContent).join(', ');
+      return {tab, edge: edge.closest('.split-tabs') || edge, after, caption: `Move window ${after ? 'after' : 'before'} ${label}`};
     }
-  };
-  window.addEventListener('pointermove', move); window.addEventListener('pointerup', end); window.addEventListener('pointercancel', end);
+    const pane = tabSplitTarget(stage, under, ev.clientX, ev.clientY, sw, source);
+    return pane && {pane, sw};
+  }
+  function move(ev) {
+    if (ev.pointerId !== id || cancelled) return;
+    if (!started && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 8) return;
+    started = true;
+    const to = target(ev); if (!to) { clear(); return; }
+    if (to.tab) {
+      const cls = to.after ? 'drop-after' : 'drop-before';
+      if (marked !== to.edge || !marked.classList.contains(cls)) {
+        clear(); marked = to.edge; marked.classList.add(cls); $('tab-destination').textContent = to.caption;
+      }
+      return;
+    }
+    if (marked) clear();
+    if (!preview || !preview.isConnected) { preview = el('div', 'dropzone tab-dropzone'); preview.append(el('span', 'drop-caption')); stage.append(preview); }
+    preview.firstChild.textContent = 'Split ' + to.pane.side;
+    place(preview, K.dropHighlightBox(to.pane.box, to.pane.side), 95);
+  }
+  function cancel(ev) { if (ev.key === 'Escape') { cancelled = true; clear(); } }
+  function end(ev) {
+    if (ev.pointerId !== id && ev.type !== 'blur') return;
+    window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', end);
+    window.removeEventListener('pointercancel', end); window.removeEventListener('keydown', cancel); window.removeEventListener('blur', end);
+    clear(); if (!started) return;
+    suppressTabClick = true; setTimeout(() => { suppressTabClick = false; }, 50);
+    const to = ev.type === 'pointerup' && target(ev); if (!to) return;
+    if (to.tab) {
+      send({t: 'move_tab', session: sid, window: to.tab.window, ...(to.tab.before ? {before: to.tab.before} : {})}); return;
+    }
+    if (termKind !== 'wterm' || layoutSetting() === 'one') {
+      notice('To see both panes, select wterm and Auto layout in Settings.'); return;
+    }
+    notePaneChange(to.sw.info.s, to.sw.w); split.enlarged = null;
+    send({t: 'move_pane', session: sid, block: source, anchor: to.pane.anchor, side: to.pane.side});
+  }
+  window.addEventListener('pointermove', move); window.addEventListener('pointerup', end);
+  window.addEventListener('pointercancel', end); window.addEventListener('keydown', cancel); window.addEventListener('blur', end);
 });
 
 // ---- the three views: phone, tablet and desktop (keys.js `viewMode`, docs/split-layout.md) ----
@@ -1934,10 +2207,9 @@ function applyView(force) {
   // starts it; anything else leaves the list as the person left it.
   const changed = force || !prev || prev.view !== next.view || prev.overlay !== next.overlay;
   const menu = $('menu'), phone = next.view === 'phone';
-  menu.textContent = phone ? '‹' : '☰';
   menu.setAttribute('aria-label', phone ? 'Back to sessions' : 'Sessions and terminals');
-  $('list-title').textContent = phone ? (K.hostLabel(location.hostname) || 'rweb') : 'Sessions';
-  if (!phone) delete root.dataset.screen;
+  renderHost();
+  if (!phone) { closeSwitcher(); delete root.dataset.screen; }
   if (changed) {
     if (phone) phoneShow(state.current && prev && prev.view === 'phone' ? phoneScreen() : (state.current ? 'term' : 'list'));
     else $('list').classList.toggle('open', K.listOpenAtStart(next, LS.get('list', null), LS.get('listTablet', null)));
@@ -1968,6 +2240,7 @@ function phoneToTerm(restoring) {
   if (step === 'push' && restoring && !rw) history.replaceState({rweb: 'list'}, '');
   if (step !== 'show') history.pushState({rweb: 'term'}, '');
   phoneShow('term');
+  if (restoring && history.state?.switcher) openSwitcher();
 }
 function phoneBack() {
   if (history.state && history.state.rweb === 'term') history.back();
@@ -1975,7 +2248,9 @@ function phoneBack() {
 }
 addEventListener('popstate', e => {
   if (!isPhone()) return;
-  phoneShow(e.state && e.state.rweb === 'term' && state.current ? 'term' : 'list');
+  if (!e.state?.switcher) closeSwitcher();
+  phoneShow(e.state?.rweb === 'term' && state.current ? 'term' : 'list');
+  if (e.state?.switcher && state.current) openSwitcher();
 });
 function setViewSetting(v) {
   views.setting = K.normalizeViewSetting(v); LS.set('view', views.setting);
@@ -1999,14 +2274,21 @@ function setList(open) {
 function closeListIfNarrow() { if (views.now.overlay) setList(false); }
 $('menu').onclick = () => setList(!$('list').classList.contains('open'));
 $('scrim').onclick = () => setList(false);
+$('empty-create').onclick = () => $('new-session').click();
 $('new-session').onclick = async () => {
+  if (!canManage()) return notice(whyNot());
   const l = await ask({title: 'New session', label: 'Name (optional)', value: '', ok: 'Create', optional: true});
   if (l !== null) send({t: 'new_session', ...(l ? {label: l} : {})});
 };
 
 // ---- popovers: the ... menu and the terminal switcher ----
 let popFor = null;
-function closePop() { $('pop').hidden = true; if (popFor) popFor.setAttribute('aria-expanded', 'false'); popFor = null; }
+function closePop(restore = true) {
+  const anchor = popFor; popFor = null;
+  if (anchor) anchor.setAttribute('aria-expanded', 'false');
+  $('pop').hidden = true;
+  if (anchor && restore) anchor.focus({preventScroll: true});
+}
 // A dropdown from `anchor`, or with a `title` a sheet from the bottom of the screen (the phone's
 // settings, as Rex for iOS shows them).
 function openPop(anchor, build, title) {
@@ -2035,33 +2317,71 @@ function openPop(anchor, build, title) {
   const first = pop.querySelector('button:not(:disabled)'); if (first) first.focus();
 }
 document.addEventListener('pointerdown', e => { if (popFor && !$('pop').contains(e.target) && !popFor.contains(e.target)) closePop(); });
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && popFor) { const a = popFor; closePop(); a.focus(); } });
+document.addEventListener('focusin', e => { if (popFor && !popFor.contains(e.target) && !$('pop').contains(e.target)) closePop(false); });
+document.addEventListener('keydown', e => {
+  if (!['ArrowDown', 'ArrowUp'].includes(e.key) || !e.target.matches('button[aria-haspopup="menu"]')) return;
+  e.preventDefault();
+  if (popFor !== e.target) e.target.click();
+  const buttons = $('pop').querySelectorAll('button:not(:disabled)');
+  if (popFor && buttons.length) buttons[e.key === 'ArrowDown' ? 0 : buttons.length - 1].focus();
+});
+$('pop').addEventListener('keydown', e => {
+  if (e.key === 'Tab') { closePop(); return; }  // continue from the trigger in document order
+  if (e.key === 'Escape') { e.preventDefault(); closePop(); return; }
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+  const buttons = [...$('pop').querySelectorAll('button:not(:disabled)')];
+  if (!buttons.length) return;
+  e.preventDefault();
+  const i = buttons.indexOf(document.activeElement), n = buttons.length;
+  const next = e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 : (i + (e.key === 'ArrowDown' ? 1 : -1) + n) % n;
+  buttons[next].focus();
+});
+addEventListener('resize', () => { if (popFor) closePop(); });
 function item(pop, text, on, id) { const b = el('button', '', text); b.setAttribute('role', 'menuitem'); if (id) b.id = id; b.onclick = () => { on(b); }; pop.append(b); return b; }
 // The view is set up once the popovers it may close exist.
 applyView(true);
 
-// A newer rweb: a dot on the ⋯ button, said in its label too; the menu has the item.
+// Announce the update without replacing the visible trigger name.
 function renderUpdate() {
   const more = $('more');
   more.classList.toggle('has-update', !!state.update);
-  more.setAttribute('aria-label', state.update ? `More (rweb ${state.update} is available)` : 'More');
+  if (state.update) more.setAttribute('aria-label', `Terminal tools (rweb ${state.update} is available)`);
+  else more.removeAttribute('aria-label');
 }
 $('more').onclick = () => openPop($('more'), isPhone() ? phoneMore : buildMore);
-$('list-settings').onclick = () => openPop($('list-settings'), buildMore);
+$('list-settings').onclick = () => showSettings($('list-settings'));
 $('list-eye').onclick = () => { if (!state.locked) send({t: 'observe', on: !state.observe}); };
 $('list-search').oninput = () => renderTree();
-// The ⋯ menu: what can be done to the open terminal, then this page's settings. The phone's own ⋯
-// menu (`phoneMore`) groups the actions as Rex for iOS does and puts the settings in a sheet.
-function buildMore(pop) { buildActions(pop); buildSettings(pop); }
+$('find-terminal').onclick = () => {
+  setList(true); $('list-search').focus();
+};
+// Keep terminal actions in More. Both views share the settings dialog.
+function buildMore(pop) {
+  buildActions(pop);
+  pop.append(el('div', 'pop-rule'));
+  item(pop, 'Settings…', () => showSettings($('more')), 'pop-settings');
+  updateControls();
+}
 function buildActions(pop) {
   item(pop, 'Copy text…', () => { closePop(); requestCopy(); }, 'pop-copy').disabled = !ready();
   const clip = item(pop, 'Text copied in the terminal…', () => { closePop(); copyPendingView = holdView(); try { term.blur(); } catch {} send({t: 'clip'}); }, 'pop-clip');
   clip.disabled = !ready(); clip.title = 'Shows the last text a program such as vim or tmux copied inside the terminal, so you can copy it to your phone';
   clip.append(el('small', 'hint', 'What vim, tmux or similar last copied'));
-  item(pop, 'Paste…', () => { closePop(); doPaste(); }, 'pop-paste').disabled = !ready() || state.observe;
-  if (state.canDownload) item(pop, 'Download a file…', () => { closePop(); openFiles(); }, 'pop-dl').disabled = !ready() || state.observe;
-  if (state.canUpload) item(pop, 'Upload files…', () => { closePop(); xf.pick = holdView(); $('upfile').click(); }, 'pop-ul').disabled = !ready() || state.observe;
-  item(pop, 'Clear screen', () => { closePop(); if (ready()) send({t: 'term_action', action: 'clear', session: state.current.session, block: state.current.block}); }).disabled = !ready() || state.observe;
+  item(pop, 'Paste…', () => { closePop(); doPaste(); }, 'pop-paste').disabled = !ready() || !canManage();
+  if (state.canDownload) item(pop, 'Download a file…', () => { closePop(); openFiles(); }, 'pop-dl').disabled = !ready() || !canManage();
+  if (state.canUpload) item(pop, 'Upload files…', () => { closePop(); xf.pick = holdView(); $('upfile').click(); }, 'pop-ul').disabled = !ready() || !canManage();
+  const held = holdView();
+  // Keep keys reserved by the browser or workspace available to terminal programs.
+  for (const [label, code, mods] of [['Ctrl+W', 'key_w', {ctrl: true}], ['Ctrl+U', 'key_u', {ctrl: true}], ['F6', 'f6', {}]]) {
+    item(pop, 'Send ' + label, () => {
+      closePop();
+      if (!stillView(held) || !ready() || !canType()) return;
+      state.lastKeyAt = Date.now(); clearAlert(state.current.session, state.current.block);
+      for (const action of ['press', 'release']) send({t: 'key', key: K.keyObject(code, mods, action, '')});
+      term.focus();
+    }).disabled = !ready() || !canManage();
+  }
+  item(pop, 'Clear screen', () => { closePop(); if (ready()) send({t: 'term_action', action: 'clear', session: state.current.session, block: state.current.block}); }).disabled = !ready() || !canManage();
   item(pop, 'Reset terminal…', async () => {
     closePop();
     const held = holdView();                         // the terminal the question is about
@@ -2069,7 +2389,7 @@ function buildActions(pop) {
     if (!stillView(held)) { notice(VIEW_CHANGED); return; }
     if (!canType() || !ready()) { notice(whyNot()); return; }
     send({t: 'term_action', action: 'reset', session: held.session, block: held.block});
-  }).disabled = !ready() || state.observe;
+  }).disabled = !ready() || !canManage();
   item(pop, 'Fit terminal to this window…', async () => {
     closePop();
     const d = fitAddon.proposeDimensions(), held = holdView();
@@ -2079,95 +2399,111 @@ function buildActions(pop) {
   }, 'pop-fit');
   item(pop, 'Load all scrollback', () => { closePop(); send({t: 'more_history'}); }, 'pop-hist');
 }
-function buildSettings(pop) {
+function showSettings(anchor) {
+  closePop();
+  // Return focus to a permanent control, not the menu item that opened the dialog.
+  anchor.focus();
+  const root = $('settings-body'); root.replaceChildren();
+  buildSettings(root);
+  $('settings-dialog').showModal();
+}
+$('settings-done').onclick = () => $('settings-dialog').close();
+function buildSettings(root) {
+  function section(title) {
+    const group = el('section', 'settings-group');
+    group.append(el('h3', '', title)); root.append(group); return group;
+  }
+  function button(group, label, action, id) {
+    const b = el('button', '', label); if (id) b.id = id;
+    b.onclick = action; group.append(b); return b;
+  }
+  function toggle(group, label, read, change, id) {
+    const b = button(group, label, async () => {
+      await change(); b.setAttribute('aria-pressed', String(read()));
+    }, id);
+    b.setAttribute('aria-pressed', String(read())); return b;
+  }
+  function choice(group, label, id, values, names, value, change) {
+    const row = el('label', 'setting-choice', label), select = el('select');
+    select.id = id; row.htmlFor = id;
+    for (const v of values) select.add(new Option(names[v], v));
+    select.value = value; select.onchange = () => change(select.value);
+    row.append(select); group.append(row);
+  }
+  const display = section('Workspace');
+  choice(display, 'Theme', 'pop-theme', K.THEME_MODES, K.THEME_LABELS, state.themeMode, value => {
+    state.themeMode = value; LS.set('themeMode', value); applyActiveTheme();
+  });
+  choice(display, 'View', 'pop-view', K.VIEW_SETTINGS, {...K.VIEW_LABELS, auto: 'Auto (' + K.VIEW_LABELS[views.now.view] + ')'}, views.setting, value => {
+    $('settings-dialog').close(); setViewSetting(value);
+  });
+  if (!isPhone()) choice(display, 'Layout', 'pop-layout', K.LAYOUT_SETTINGS, {auto: 'Auto', one: 'One pane at a time'}, layoutSetting(), value => {
+    LS.set('layout', value); split.enlarged = null; renderSplit(); layout();
+  });
   const sz = el('div', 'sizer'); sz.append(el('span', '', 'Text size'));
-  const minus = el('button', '', '−'); minus.setAttribute('aria-label', 'Smaller text'); minus.onclick = () => setFontSize(state.fontSize - 1);
-  const now = el('span', 'dim', state.fontSize + ' px'); now.id = 'font-now'; now.style.flex = '0 0 auto'; now.style.minWidth = '48px'; now.style.textAlign = 'center';
-  const plus = el('button', '', '+'); plus.setAttribute('aria-label', 'Larger text'); plus.onclick = () => setFontSize(state.fontSize + 1);
-  sz.append(minus, now, plus); pop.append(sz);
-  const ro = item(pop, 'View only', () => send({t: 'observe', on: !state.observe}), 'pop-ro');
-  ro.setAttribute('role', 'menuitemcheckbox');
-  {
-    const snd = item(pop, state.alertSound ? 'Alert sound: on' : 'Alert sound: off', () => {
-      state.alertSound = !state.alertSound; LS.set('alertSound', state.alertSound);
-      closePop();
-      if (state.alertSound) { ensureAudio(); setTimeout(() => playAlertChime('blocked'), 20); notice('Alert sound on'); }
-      else notice('Alert sound off');
-    }, 'pop-sound');
-    snd.setAttribute('role', 'menuitemcheckbox'); snd.setAttribute('aria-pressed', String(state.alertSound));
-    const ntf = item(pop, state.alertNotify ? 'Browser notifications: on' : 'Browser notifications: off', () => {
-      closePop(); toggleDesktopNotify();
-    }, 'pop-notify');
-    ntf.setAttribute('role', 'menuitemcheckbox'); ntf.setAttribute('aria-pressed', String(state.alertNotify));
-  }
-  if (termKind === 'wterm') { const af = item(pop, autoFitOn() ? 'Fit Rex to this screen: on' : 'Fit Rex to this screen: off', () => { LS.set('autofit', !autoFitOn()); lastFit = ''; closePop(); layout(); }); af.setAttribute('role', 'menuitemcheckbox'); af.setAttribute('aria-pressed', String(autoFitOn())); }
-  {
-    const tm = item(pop, `Theme: ${K.THEME_LABELS[state.themeMode] || 'Follow Rex'}`, () => {
-      state.themeMode = K.nextThemeMode(state.themeMode);
-      LS.set('themeMode', state.themeMode);
-      applyActiveTheme();
-      closePop();
-      notice(`Theme: ${K.THEME_LABELS[state.themeMode]}`);
-    }, 'pop-theme');
-    tm.title = 'Cycle between Rex’s live theme and built-in Rex presets';
-  }
-  {
-    const label = views.setting === 'auto' ? `View: Auto (${K.VIEW_LABELS[views.now.view]})` : `View: ${K.VIEW_LABELS[views.setting]}`;
-    const vw = item(pop, label, () => { closePop(); setViewSetting(K.nextViewSetting(views.setting)); notice(`View: ${K.VIEW_LABELS[views.setting]}`); }, 'pop-view');
-    vw.title = 'Phone, tablet or desktop layout; Auto picks from the screen';
-  }
-  if (!isPhone()) {
-    const lay = layoutSetting();
-    const it = item(pop, lay === 'one' ? 'Layout: one pane at a time' : 'Layout: Auto (split where it can be read)', () => {
-      closePop(); LS.set('layout', lay === 'one' ? 'auto' : 'one'); split.enlarged = null; renderSplit(); layout();
-      notice(layoutSetting() === 'one' ? 'Layout: one pane at a time' : 'Layout: Auto');
-    }, 'pop-layout');
-    it.title = 'Draw a split window as Rex does where every pane can be read, or always one pane';
-  }
-  {
-    const ff = item(pop, state.followFocus ? 'Follow Rex focus: on' : 'Follow Rex focus: off', () => {
-      state.followFocus = !state.followFocus; LS.set('followFocus', state.followFocus);
-      closePop();
-      notice(state.followFocus ? 'Following Rex focus from other clients' : 'Follow Rex focus off');
-    }, 'pop-follow');
-    ff.setAttribute('role', 'menuitemcheckbox'); ff.setAttribute('aria-pressed', String(state.followFocus));
-    ff.title = 'Open the pane focused in another Rex client unless you are typing';
-  }
-  { const dg = LS.get('diag', false); const it = item(pop, dg ? 'Touch diagnostics: on' : 'Touch diagnostics: off', () => { LS.set('diag', !dg); location.reload(); }); it.setAttribute('role', 'menuitemcheckbox'); it.setAttribute('aria-pressed', String(dg)); }
-  item(pop, termKind === 'wterm' ? 'Terminal: wterm (switch to the older xterm.js)' : 'Terminal: xterm.js (switch back to wterm)', () => {
-    LS.set('term', termKind === 'wterm' ? 'xterm' : 'wterm');
-    const q = new URLSearchParams(location.search); q.delete('term');      // a ?term= would override it
+  button(sz, '−', () => setFontSize(state.fontSize - 1)).setAttribute('aria-label', 'Smaller text');
+  const size = el('output', '', state.fontSize + ' px'); size.id = 'font-now'; sz.append(size);
+  button(sz, '+', () => setFontSize(state.fontSize + 1)).setAttribute('aria-label', 'Larger text'); display.append(sz);
+
+  const alerts = section('Notifications');
+  toggle(alerts, 'Alert sound', () => state.alertSound, () => {
+    state.alertSound = !state.alertSound; LS.set('alertSound', state.alertSound);
+    if (state.alertSound) { ensureAudio(); setTimeout(() => playAlertChime('blocked'), 20); }
+  }, 'pop-sound');
+  toggle(alerts, 'Browser notifications', () => state.alertNotify, () => {
+    $('settings-dialog').close(); return toggleDesktopNotify();
+  }, 'pop-notify');
+
+  const terminal = section('Terminal');
+  button(terminal, 'View only', () => send({t: 'observe', on: !state.observe}), 'pop-ro');
+  if (termKind === 'wterm') toggle(terminal, 'Fit Rex to this screen', autoFitOn, () => {
+    LS.set('autofit', !autoFitOn()); lastFit = ''; layout();
+  });
+  toggle(terminal, 'Follow Rex focus', () => state.followFocus, () => {
+    state.followFocus = !state.followFocus; LS.set('followFocus', state.followFocus);
+  }, 'pop-follow').title = 'Open the pane focused in another Rex client unless you are typing';
+  toggle(terminal, 'Touch diagnostics', () => LS.get('diag', false), () => { LS.set('diag', !LS.get('diag', false)); location.reload(); });
+  choice(terminal, 'Renderer', 'setting-renderer', ['wterm', 'xterm'], {wterm: 'wterm', xterm: 'xterm.js'}, termKind, value => {
+    LS.set('term', value);
+    const q = new URLSearchParams(location.search); q.delete('term');
     history.replaceState(null, '', location.pathname + (q.toString() ? '?' + q : '') + location.hash);
     location.reload();
   });
-  item(pop, 'Reconnect', () => { closePop(); reconnectNow(); });
-  // A newer rweb, once the bridge has found one: its release notes, opened as About is.
-  if (state.update) item(pop, `rweb ${state.update} is available`, () => { closePop(); window.open(K.releaseUrl($('crumb-home').href, state.update), '_blank', 'noopener,noreferrer'); }, 'pop-update');
-  // rweb's own page, in a new tab or window, as the logo does. No referrer goes with it: this page's
-  // address names the machine (and, through an SSH tunnel, the token's path).
-  { const about = item(pop, 'About rweb', () => { closePop(); window.open($('crumb-home').href, '_blank', 'noopener,noreferrer'); }, 'pop-about');
-    if (state.version) about.append(el('small', 'hint', `Version ${state.version}`)); }
+  const connection = section('Connection');
+  const name = el('label', 'setting-choice', 'Host alias'); name.htmlFor = 'setting-host';
+  const input = el('input'); input.id = 'setting-host'; input.type = 'text'; input.maxLength = 48;
+  input.placeholder = K.hostLabel(location.hostname) || location.host; input.value = state.hostAlias;
+  input.onchange = () => {
+    state.hostAlias = K.cleanAlertText(input.value, 48); LS.set('hostAlias', state.hostAlias);
+    input.value = state.hostAlias; renderHost(); updateTitleAndAlertDots();
+  };
+  name.append(input); connection.append(name);
+  button(connection, 'Reconnect', () => { $('settings-dialog').close(); reconnectNow(); });
+  const href = $('crumb-home').href;
+  if (state.update) button(connection, `rweb ${state.update} is available`, () => window.open(K.releaseUrl(href, state.update), '_blank', 'noopener,noreferrer'), 'pop-update');
+  const about = button(connection, 'About rweb', () => window.open(href, '_blank', 'noopener,noreferrer'), 'pop-about');
+  if (state.version) about.append(el('small', 'hint', `Version ${state.version}`));
   updateControls();
 }
 $('tab-menu').onclick = () => openPop($('tab-menu'), pop => {
   const info = currentInfo(); if (!info) return; const {s, b} = info;
   const {w, p} = currentPaneInWindow(s, b.id);
-  item(pop, 'Split right', () => { closePop(); splitPane(false); }).disabled = state.observe;
-  item(pop, 'Split below', () => { closePop(); splitPane(true); }).disabled = state.observe;
+  item(pop, 'Split right', () => { closePop(); splitPane(false); }).disabled = !canManage();
+  item(pop, 'Split below', () => { closePop(); splitPane(true); }).disabled = !canManage();
   if (p && p.f) {
-    if (w && K.splitPanes(w).tiled.length > 0) item(pop, 'Dock pane', () => { closePop(); dockPane(s, w, b.id); }).disabled = state.observe;
+    if (w && K.splitPanes(w).tiled.length > 0) item(pop, 'Dock pane', () => { closePop(); dockPane(s, w, b.id); }).disabled = !canManage();
     item(pop, p.m ? 'Restore floating pane' : 'Minimize floating pane', () => {
       closePop(); send({t: 'layer', session: s.id, block: b.id, action: p.m ? 'restore' : 'minimize'});
-    }).disabled = state.observe;
+    }).disabled = !canManage();
   } else if (p) {
-    item(pop, 'Float pane', () => { closePop(); notePaneChange(s, w); send({t: 'float', session: s.id, block: b.id}); }).disabled = state.observe;
+    item(pop, 'Float pane', () => { closePop(); notePaneChange(s, w); send({t: 'float', session: s.id, block: b.id}); }).disabled = !canManage();
   }
-  item(pop, 'New floating pane', () => { closePop(); newFloatingPane(s, w); }).disabled = state.observe;
+  item(pop, 'New floating pane', () => { closePop(); newFloatingPane(s, w); }).disabled = !canManage();
   if (split.live) item(pop, 'Enlarge this pane', () => { closePop(); splitEnlarge(b.id); });
   else if (split.enlarged) item(pop, 'Show the split', () => { closePop(); splitEnlarge(null); });
-  item(pop, 'Rename terminal…', async () => { closePop(); const l = await ask({title: 'Rename terminal', label: 'Name', value: b.label, ok: 'Rename'}); if (l) send({t: 'rename_block', session: s.id, block: b.id, label: l}); }).disabled = state.observe;
-  item(pop, 'New terminal', () => { closePop(); state.pendingNew = {session: s.id, count: s.blocks.length, viewGen: state.viewGen, at: Date.now()}; send({t: 'new_terminal', session: s.id}); }).disabled = state.observe;
-  item(pop, 'Close terminal…', async () => { closePop(); if (await confirmAction({title: 'Close terminal?', message: `The program running in "${b.label}" will end.`, ok: 'Close terminal'})) send({t: 'close_block', session: s.id, block: b.id}); }).disabled = state.observe;
+  item(pop, 'Rename terminal…', async () => { closePop(); const l = await ask({title: 'Rename terminal', label: 'Name', value: b.label, ok: 'Rename'}); if (l) send({t: 'rename_block', session: s.id, block: b.id, label: l}); }).disabled = !canManage();
+  item(pop, 'New terminal', () => { closePop(); state.pendingNew = {session: s.id, count: s.blocks.length, viewGen: state.viewGen, at: Date.now()}; send({t: 'new_terminal', session: s.id}); }).disabled = !canManage();
+  item(pop, 'Close terminal…', async () => { closePop(); if (await confirmAction({title: 'Close terminal?', message: `The program running in "${b.label}" will end.`, ok: 'Close terminal'})) send({t: 'close_block', session: s.id, block: b.id}); }).disabled = !canManage();
 });
 $('tabsel').onclick = () => openPop($('tabsel'), pop => {
   const info = currentInfo(); if (!info) return;
@@ -2186,6 +2522,7 @@ function dialogResult(dlg, setup) {
   });
 }
 function ask({title, label, value, ok, optional}) {
+  if (!canManage()) { notice(whyNot()); return Promise.resolve(null); }
   const dlg = $('dlg'), inp = $('dlg-input');
   return dialogResult(dlg, done => {
     $('dlg-title').textContent = title; $('dlg-msg').textContent = ''; $('dlg-msg').hidden = true;
@@ -2196,7 +2533,8 @@ function ask({title, label, value, ok, optional}) {
     setTimeout(() => { inp.focus(); inp.select(); }, 0);
   });
 }
-async function confirmAction({title, message, ok}) {
+async function confirmAction({title, message, ok, mutates = true}) {
+  if (mutates && !canManage()) { notice(whyNot()); return false; }
   const dlg = $('dlg');
   const r = await dialogResult(dlg, done => {
     $('dlg-title').textContent = title; $('dlg-msg').textContent = message; $('dlg-msg').hidden = false;
@@ -2735,6 +3073,6 @@ function putFile(file, token) {
   req.send(file);
 }
 }
-main().catch(e => { console.error(e); const el = document.getElementById('empty'); if (el) el.textContent = 'The page failed to start: ' + e.message; });
+main().catch(e => { console.error(e); const el = document.getElementById('empty-message'); if (el) el.textContent = 'The page failed to start: ' + e.message; });
 
 

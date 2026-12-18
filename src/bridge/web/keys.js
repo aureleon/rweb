@@ -12,12 +12,25 @@
     return [m.shift && 'shift', m.ctrl && 'ctrl', m.alt && 'alt', m.super && 'super'].filter(Boolean).join('+');
   }
 
+  // The unshifted codepoint of a physical key. The browser gives no text while Ctrl or Meta is held,
+  // but Rex's kitty encoding needs the codepoint to build the CSI u sequence (ctrl+w is CSI 119;5u):
+  // without it Rex drops every ctrl+letter key. Derived from the physical key's name instead.
+  const NAMED_CODEPOINTS = { space: 32, minus: 45, equal: 61, comma: 44, period: 46, slash: 47, semicolon: 59, quote: 39, bracket_left: 91, backslash: 92, bracket_right: 93, backquote: 96, intl_backslash: 92, numpad_decimal: 46 };
+  function keyUnshiftedCodepoint(key) {
+    const single = /^key_(.)$/.exec(key) || /^digit_(.)$/.exec(key);
+    if (single) return single[1].codePointAt(0);
+    return Object.hasOwn(NAMED_CODEPOINTS, key) ? NAMED_CODEPOINTS[key] : 0;
+  }
+
   // The `key` object of Rex's `client.key`.
-  function keyObject(key, mods, action, text) {
+  function keyObject(key, mods, action, text, logicalKey) {
     const t = text || '';
+    // Ctrl can suppress text without changing the layout-specific KeyboardEvent.key.
+    const logical = logicalKey && Array.from(logicalKey).length === 1 && logicalKey.codePointAt(0) >= 32;
+    const base = logical && !mods?.shift ? logicalKey.toLowerCase().codePointAt(0) : keyUnshiftedCodepoint(key);
     return {
       key, mods: modsString(mods || {}), consumed_mods: (t && mods && mods.shift) ? 'shift' : '', text: t,
-      unshifted_codepoint: t ? t.toLowerCase().codePointAt(0) : 0, composing: false, action: action || 'press',
+      unshifted_codepoint: t ? t.toLowerCase().codePointAt(0) : base, composing: false, action: action || 'press',
     };
   }
 
