@@ -26,7 +26,7 @@ owner's machines, tailnet, accounts or private repositories goes here (AGENTS.md
 
 ## Handoff
 
-This checkpoint in the bridge and browser integration review covers “Identify terminal info replies”.
+This checkpoint in the bridge and browser integration review covers “Acknowledge sessions to their creator”.
 
 **2026-12-16.** The README links to [rterm](https://github.com/lexlapax/rterm), an independent
 Android project. This documentation change on `wt/rterm-sibling` changes no protocol or runtime.

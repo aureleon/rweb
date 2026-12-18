@@ -1309,7 +1309,13 @@ pub const Hub = struct {
             const result: rex.api.Error!void = switch (msg) {
                 .new_session => |label| r: {
                     var made = api.createSession(label) catch |e| break :r e;
-                    made.deinit();
+                    defer made.deinit();
+                    const reply = std.json.Stringify.valueAlloc(h.gpa, .{
+                        .t = "session_created",
+                        .session = made.value.session_id,
+                        .block = made.value.block_id,
+                    }, .{}) catch |e| break :r e;
+                    v.pushTextOwned(reply);
                     break :r {};
                 },
                 .new_terminal => |sid| r: {
@@ -2880,6 +2886,37 @@ test "hub: a viewer that falls behind is dropped to a redraw, never buffered wit
     v.mu.unlock(testing.io);
     // Reading now yields a fresh redraw, and the viewer is current again.
     (try waitFrame(v, isRedraw)).?.deinit(testing.allocator);
+}
+
+test "hub: only the creator gets the new session and block IDs" {
+    const hs = try Harness.init(.{});
+    defer hs.deinit();
+    const creator = try hs.hub.addViewer();
+    defer hs.hub.removeViewer(creator);
+    const other = try hs.hub.addViewer();
+    defer hs.hub.removeViewer(other);
+    hs.hub.handle(creator, .{ .new_session = "rweb-test-created" });
+    const created = struct {
+        fn match(data: []const u8, binary: bool) bool {
+            return !binary and std.mem.indexOf(u8, data, "\"t\":\"session_created\"") != null;
+        }
+    }.match;
+    const frame = (try waitFrame(creator, created)) orelse return error.TestUnexpectedResult;
+    defer frame.deinit(testing.allocator);
+    const reply = try std.json.parseFromSlice(struct { session: []const u8, block: []const u8 }, testing.allocator, frame.data, .{ .ignore_unknown_fields = true });
+    defer reply.deinit();
+    {
+        hs.f.mu.lockUncancelable(testing.io);
+        defer hs.f.mu.unlock(testing.io);
+        try testing.expectEqual(@as(usize, 2), hs.f.sessions.items.len);
+        const s = hs.f.sessions.items[1];
+        try testing.expectEqualStrings(s.id, reply.value.session);
+        try testing.expectEqualStrings(s.block.id, reply.value.block);
+    }
+    while (try other.next(50)) |f| {
+        defer f.deinit(testing.allocator);
+        try testing.expect(!created(f.data, f.binary));
+    }
 }
 
 test "hub: new sessions show up in the tree for everyone" {

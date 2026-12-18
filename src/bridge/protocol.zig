@@ -60,7 +60,7 @@
 //!   ping
 //!   dbg                           keyboard diagnostics (`?dbg=1`), logged only with --debug-input
 //! Server to client: see `hub.zig` (`tree`, `opened`, `theme`, `exited`, `closed`, `mode`, `rex`,
-//! `info`, `alert`, `text`, `clip`, `ls`, `xfer`, `notice`, `error`, `pong`).
+//! `info`, `alert`, `session_created`, `text`, `clip`, `ls`, `xfer`, `notice`, `error`, `pong`).
 //!
 //! Everything here is untrusted input: bounded, validated, and never trusted to be well formed.
 
