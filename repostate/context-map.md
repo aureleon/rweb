@@ -26,7 +26,7 @@ owner's machines, tailnet, accounts or private repositories goes here (AGENTS.md
 
 ## Handoff
 
-This terminal controls review checkpoint covers “Cover latched modifiers in the phone key bar”.
+This terminal controls review checkpoint covers “Refine the phone key tray”. The terminal control tests passed in Chromium and WebKit. Tab and Return also passed in Safari on the iPhone 17e simulator.
 
 **2026-12-16.** The README links to [rterm](https://github.com/lexlapax/rterm), an independent
 Android project. This documentation change on `wt/rterm-sibling` changes no protocol or runtime.
