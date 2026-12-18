@@ -28,7 +28,7 @@ const state = {
   retryTimer: 0,                          // Tailscale mode's backoff before the next connection
   linkChecked: false,                     // this connection's first message passed keys.js `looksLikeRweb` (token mode)
   tree: [], current: null,               // {session, block}
-  browseHost: null, listEditing: false, listTarget: null,
+  browseHost: null, listEditing: false,
   hosts: [],                             // [{name, id?, down}] of the Rex servers behind the tree, local first
   manageHosts: false,
   hostRequest: null,
@@ -1324,27 +1324,10 @@ function revealActiveTab() {
 new ResizeObserver(revealActiveTab).observe($('tabs'));
 
 function toggleSession(id) {
-  const restoreFocus = document.activeElement?.dataset.fold === id;
   const folded = new Set(LS.get('folded', []));
   if (folded.has(id)) folded.delete(id); else folded.add(id);
   LS.set('folded', [...folded].filter(k => state.tree.some(s => s.id === k)));
   renderTree();
-  if (restoreFocus) for (const button of $('tree').querySelectorAll('[data-fold]')) {
-    if (button.dataset.fold === id) { button.focus({preventScroll: true}); break; }
-  }
-}
-function editRow(button, s, b = null) {
-  const key = JSON.stringify([s.id, b?.id ?? null]);
-  button.dataset.editKey = key;
-  button.disabled = !sessionOnline(s.id);
-  button.removeAttribute('aria-expanded');
-  button.setAttribute('aria-pressed', String(state.listTarget?.key === key));
-  button.onclick = () => {
-    if (!canManage() || !sessionOnline(s.id)) return;
-    button.focus({preventScroll: true});
-    state.listTarget = {key, session: s.id, block: b?.id ?? null, host: s.host};
-    renderTree();
-  };
 }
 function listTargetInfo(target) {
   if (!target || !canManage() || !sessionOnline(target.session)) return null;
@@ -1376,14 +1359,14 @@ function railAction(target, action, label) {
   button.disabled = !listTargetInfo(target);
   return button;
 }
-function restoreListAction(key, row) {
+function restoreListAction(key) {
   if (!$('list').classList.contains('open')) {
     $('menu').focus({preventScroll: true});
     return;
   }
   const tree = $('tree'), edit = $('list-edit');
   const button = !tree.hidden && [...tree.querySelectorAll('[data-list-action]:enabled')].find(b => b.dataset.listAction === key);
-  const fallback = row && !row.disabled ? row : !edit.hidden && !edit.disabled ? edit : $('list-search');
+  const fallback = !edit.hidden && !edit.disabled ? edit : $('list-search');
   (button || fallback).focus({preventScroll: true});
 }
 function newTerminalButton(s) {
@@ -1394,16 +1377,16 @@ function newTerminalButton(s) {
   };
   return button;
 }
-function listActions(s, b = null, editTarget = null) {
-  const target = editTarget || {session: s.id, block: b?.id ?? null, host: s.host};
+function listActions(s, b = null, editing = false) {
+  const target = {session: s.id, block: b?.id ?? null, host: s.host};
   const kind = b ? 'pane' : 'session';
   const subject = b ? sessionPath(s) + ' › ' + b.label : sessionPath(s);
-  const group = el('div', editTarget ? 'list-actions' : 'row-actions');
+  const group = el('div', isPhone() ? 'phone-edit-actions' : 'row-actions');
   group.setAttribute('role', 'group');
   group.setAttribute('aria-label', 'Actions for ' + subject);
   const ids = b ? {session: s.id, block: b.id} : {session: s.id};
   function currentTarget() {
-    if (editTarget && (editTarget !== state.listTarget || !state.listEditing)) return null;
+    if (editing && !state.listEditing) return null;
     return listTargetInfo(target);
   }
   function submit(message) {
@@ -1518,36 +1501,18 @@ function renderTree() {
   const active = tree.contains(document.activeElement) ? document.activeElement.dataset : null;
   edit.hidden = desktopRowActions() || state.attentionOnly;
   if (!canManage() || edit.hidden) state.listEditing = false;
-  if (!state.listEditing) state.listTarget = null;
   $('list-edit-label').textContent = state.listEditing ? 'Done' : 'Edit';
   edit.setAttribute('aria-pressed', String(state.listEditing));
   const q = $('list-search').value.trim();
   edit.disabled = !state.listEditing && (!canManage() || !state.tree.some(s => sessionOnline(s.id) &&
     (!multiHost() || q || s.host === hostId(browsingHost()))));
-  tree.classList.toggle('editing', state.listEditing); $('edit-hint').hidden = !state.listEditing;
+  tree.classList.toggle('editing', state.listEditing);
   renderSessionTree(); renderAttention();
-  let rows = [], selected;
-  if (state.listEditing) {
-    rows = [...tree.querySelectorAll('[data-edit-key]')];
-    selected = rows.find(row => row.dataset.editKey === state.listTarget?.key);
-    const info = listTargetInfo(state.listTarget);
-    if (selected && info) {
-      const actions = listActions(info.s, info.b, state.listTarget);
-      if (isPhone()) {
-        actions.classList.add('phone-edit-actions');
-        selected.after(actions);
-      } else {
-        selected.closest('.block, .name').after(actions);
-      }
-    } else {
-      selected?.setAttribute('aria-pressed', 'false'); state.listTarget = null;
-    }
-  }
   if (active?.listAction) {
-    restoreListAction(active.listAction, selected);
-  } else if (active?.editKey && state.listEditing) {
-    const back = rows.find(row => row.dataset.editKey === active.editKey);
-    (back || selected || edit).focus({preventScroll: true});
+    restoreListAction(active.listAction);
+  } else if (active?.fold) {
+    const fold = [...tree.querySelectorAll('[data-fold]')].find(button => button.dataset.fold === active.fold);
+    fold?.focus({preventScroll: true});
   }
 }
 $('list-edit').onclick = () => { state.listEditing = !state.listEditing; renderTree(); };
@@ -1628,7 +1593,7 @@ function browsingHost() {
 }
 function pickHost(id) {
   if (!hostById(id)) return;
-  state.listTarget = null; state.listEditing = false;
+  state.listEditing = false;
   state.browseHost = id; state.firstCreate = null; state.attentionOnly = false; $('list-search').value = '';
   closePop(); renderAll();
 }
@@ -1648,7 +1613,7 @@ function canCreateOn(host) {
 }
 
 function sessionExpanded(s, q, folded) {
-  return !!q || !folded.has(s.id) || state.listEditing && state.listTarget?.session === s.id;
+  return !!q || !folded.has(s.id);
 }
 function sessionBox(s, q, folded, entries) {
   const box = el('div', 'session'); box.dataset.session = s.id;
@@ -1657,16 +1622,15 @@ function sessionBox(s, q, folded, entries) {
   const fold = el('button', 'label'); fold.append(el('span', '', s.label)); fold.type = 'button'; fold.dataset.fold = s.id;
   if (multiHost()) fold.setAttribute('aria-label', 'Session ' + s.label);
   fold.setAttribute('aria-expanded', String(expanded)); fold.onclick = () => toggleSession(s.id);
-  if (state.listEditing) editRow(fold, s);
   name.append(fold);
-  if (desktopRowActions()) name.append(listActions(s));
+  if (desktopRowActions() || state.listEditing) name.append(listActions(s, null, state.listEditing));
   name.append(newTerminalButton(s));
   box.append(name);
   function blockRow(b, path) {
-    const cur = state.current?.session === s.id && state.current.block === b.id;
+    const cur = !state.listEditing && state.current?.session === s.id && state.current.block === b.id;
     const a = state.alerts.get(K.alertKey(s.id, b.id));
     const row = el('div', 'block' + (cur ? ' current' : '') + (a ? ' needs-input' : ''));
-    const open = el('button', 'label', '');
+    const open = el(state.listEditing ? 'span' : 'button', 'label');
     markPane(open, s.id, b.id);
     // The owner marker (a `•` for blocks another client sizes) read as noise next to every name;
     // ownership still shows in the row's tooltip.
@@ -1676,9 +1640,9 @@ function sessionBox(s, q, folded, entries) {
     if (cur) open.setAttribute('aria-current', 'true');
     if (b.owner) open.title = [open.title, 'Size controlled by another client'].filter(Boolean).join(' · ');
     if (multiHost() && s.host) open.title = [hostLabel(s.host), open.title].filter(Boolean).join(' · ');
-    if (state.listEditing) editRow(open, s, b); else paneGesture(open, () => openBlock(s.id, b.id));
+    if (!state.listEditing) paneGesture(open, () => openBlock(s.id, b.id));
     row.append(open);
-    if (desktopRowActions()) row.append(listActions(s, b));
+    if (desktopRowActions() || state.listEditing) row.append(listActions(s, b, state.listEditing));
     return row;
   }
   for (const {w, blocks, hits} of expanded ? entries : []) {
@@ -1739,8 +1703,9 @@ function phoneSessionBox(s, q, folded, entries) {
   fold.setAttribute('aria-expanded', String(open));
   fold.setAttribute('aria-label', `${multiHost() ? 'Session ' : ''}${s.label}, ${s.blocks.length} terminals`);
   fold.dataset.fold = s.id; fold.onclick = () => toggleSession(s.id);
-  if (state.listEditing) editRow(fold, s);
-  head.append(fold, newTerminalButton(s)); box.append(head);
+  head.append(fold);
+  if (state.listEditing) head.append(listActions(s, null, true));
+  head.append(newTerminalButton(s)); box.append(head);
   if (open) {
     const card = el('div', 'pcard');
     for (const {w, blocks, hits} of entries) {
@@ -1752,16 +1717,20 @@ function phoneSessionBox(s, q, folded, entries) {
       }
       for (const b of hits) {
         const a = state.alerts.get(K.alertKey(s.id, b.id));
-        const row = el('button', 'prow' + (a ? ' needs-input' : ''));
+        const row = el(state.listEditing ? 'span' : 'button', 'prow' + (a ? ' needs-input' : ''));
         const text = el('span', 'ptext'); text.append(el('span', 'pname', b.label));
         const path = searchPath(q, entries, w, b);
         if (path) text.append(el('span', 'psub', path));
         row.append(text);
         markPane(row, s.id, b.id);
-        if (state.current?.session === s.id && state.current.block === b.id) row.setAttribute('aria-current', 'true');
-        if (state.listEditing) editRow(row, s, b); else paneGesture(row, () => openBlock(s.id, b.id));
+        if (!state.listEditing) {
+          if (state.current?.session === s.id && state.current.block === b.id) row.setAttribute('aria-current', 'true');
+          paneGesture(row, () => openBlock(s.id, b.id));
+        }
         const pane = el('div', 'phone-pane-row');
-        pane.append(row); parent.append(pane);
+        pane.append(row);
+        if (state.listEditing) pane.append(listActions(s, b, true));
+        parent.append(pane);
       }
     }
     box.append(card);

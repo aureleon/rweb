@@ -1,6 +1,7 @@
 """Session navigation with synthetic Rex windows. Run like layout_test.py."""
 
 from copy import deepcopy
+import re
 import unittest
 from unittest.mock import patch
 
@@ -147,7 +148,7 @@ class SessionGroupsTest(unittest.TestCase):
         self.start('phone', 320, 750)
         tree, edit = self.loc('#tree'), self.loc('#list-edit')
         session = tree.get_by_role('button', name='Workbench, 3 terminals', exact=True)
-        editor = tree.get_by_role('button', name='Editor', exact=True)
+        editor = tree.locator('.prow').filter(has_text='Editor')
         expect(edit).to_have_accessible_name('Edit')
         expect(edit.locator('.edit-icon')).to_be_visible()
         self.assertGreaterEqual(edit.bounding_box()['height'], 44)
@@ -161,9 +162,10 @@ class SessionGroupsTest(unittest.TestCase):
         expect(edit).to_have_accessible_name('Done')
         expect(edit.locator('.done-icon')).to_be_visible()
         expect(edit.locator('.edit-icon')).to_be_hidden()
-        session.tap()
-        expect(editor).to_be_visible()  # Selecting the session does not fold it.
         actions = tree.get_by_role('group', name='Actions for Workbench', exact=True)
+        pane_actions = tree.get_by_role('group', name='Actions for Workbench › Editor', exact=True)
+        expect(tree.get_by_role('group', name='Actions for Continuous integration › Unit tests', exact=True)).to_be_visible()
+        expect(pane_actions).to_be_visible()
         self.check_inline_actions(session, actions)
         self.assertEqual(add.bounding_box()['x'], plus_x)
         expect(self.loc('#notice')).to_be_hidden(timeout=7000)
@@ -180,8 +182,7 @@ class SessionGroupsTest(unittest.TestCase):
         dlg.get_by_role('button', name='Close session', exact=True).tap()
         editor.tap()
         expect(self.loc('html')).to_have_attribute('data-screen', 'list')
-        expect(actions).to_have_count(0)
-        pane_actions = tree.get_by_role('group', name='Actions for Workbench › Editor', exact=True)
+        expect(actions).to_be_visible()
         expect(pane_actions.get_by_role('button', name='Close pane…', exact=True)).to_be_visible()
         self.check_inline_actions(editor, pane_actions)
         self.shot('edit-pane')
@@ -201,7 +202,11 @@ class SessionGroupsTest(unittest.TestCase):
         expect(pane_actions).to_have_count(0)
         session.tap()
         expect(editor).to_be_hidden()
+        edit.tap()
+        expect(pane_actions).to_have_count(0)
         session.tap()
+        expect(pane_actions).to_be_visible()
+        edit.tap()
         editor.tap()
         expect(self.loc('#ph-tab')).to_have_text('Editor')
         expect(self.loc('html')).to_have_attribute('data-screen', 'term')
@@ -223,9 +228,29 @@ class SessionGroupsTest(unittest.TestCase):
         expect(self.loc('#settings-dialog')).to_be_hidden()
         expect(root).to_have_attribute('data-view', 'desktop')
         expect(edit).to_be_hidden()
-        expect(tree.locator('[data-edit-key]')).to_have_count(0)
+        expect(tree).not_to_have_class(re.compile(r'\bediting\b'))
         actions = tree.get_by_role('group', name='Actions for Workbench', exact=True)
         expect(actions.get_by_role('button', name='Rename')).to_be_enabled()
+
+    def test_tablet_edit_actions_are_inline(self):
+        self.start('tablet', 820, 1180)
+        tree = self.loc('#tree')
+        edit = self.loc('#list-edit')
+        edit.tap()
+        names = [r.get_attribute('aria-label') for r in tree.locator('.row-actions').all()]
+        self.assertEqual(names, [
+            'Actions for Workbench', 'Actions for Workbench › Editor', 'Actions for Workbench › Watcher',
+            'Actions for Workbench › Build', 'Actions for Continuous integration',
+            'Actions for Continuous integration › Unit tests',
+        ])
+        pane = tree.get_by_role('group', name='Actions for Workbench › Build', exact=True)
+        expect(pane).to_have_css('opacity', '1')
+        rename = pane.get_by_role('button', name='Rename', exact=True).bounding_box()
+        row = pane.locator('..').bounding_box()
+        self.assertGreaterEqual(rename['width'], 44)
+        self.assertAlmostEqual(rename['y'] + rename['height'] / 2, row['y'] + row['height'] / 2, delta=1)
+        edit.tap()
+        expect(pane).to_have_count(0)
 
     def test_tablet_typing(self):
         self.start('tablet', 820, 1180)

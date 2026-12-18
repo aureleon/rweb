@@ -49,15 +49,14 @@ class PaneStatusTest(WorkspaceFixture):
     def test_phone_edit_actions_reclaim_empty_status_space(self):
         self.start('phone', 320, 750)
         tree = self.loc('#tree')
-        editor = tree.get_by_role('button', name='Editor', exact=True)
+        editor = tree.locator('.prow').filter(has_text='Editor')
         dot = editor.locator('.sdot')
-        build_dot = tree.get_by_role('button', name='Build', exact=True).locator('.sdot')
+        build_dot = tree.locator('.prow').filter(has_text='Build').locator('.sdot')
         actions = tree.get_by_role('group', name='Actions for Workbench › Editor', exact=True)
         other_statuses = [('b2', 'passed', {'exit_code': 0}), ('b3', 'working', {})]
         self.snapshot(other_statuses)
         expect(tree.locator('.sdot.error')).to_have_count(0)
         self.loc('#list-edit').tap()
-        editor.tap()
         expect(actions).to_be_visible()
 
         def trailing_edge(locator):
