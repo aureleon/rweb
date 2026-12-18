@@ -528,7 +528,7 @@ button.icon { width: 32px; height: 32px; min-width: 32px; padding: 0; border: 1p
 .menu-trigger[aria-expanded="true"] .caret { transform: translateY(1px) rotate(225deg); }
 #tab-menu { margin-left: auto; min-height: 26px; }
 #tab-add, #tab-split, #tabsel { flex: none; }
-@media (max-width: 520px) { .menu-trigger svg { display: none; } }
+@media (max-width: 520px) { #tab-menu svg { display: none; } }
 
 .sdot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; vertical-align: middle; background: var(--dim); flex: none; }
 .sdot.working { width: 10px; height: 10px; border: 2px solid var(--dim); border-top-color: transparent; border-left-color: color-mix(in srgb, var(--dim) 55%, transparent); background: none; }
@@ -1077,7 +1077,7 @@ button.prow:active:not(:disabled) { background: var(--control-active); }
 }
 :root[data-view="phone"] #menu .back-icon { display: block; }
 :root[data-view="phone"] #menu .sidebar-icon { display: none; }
-:root[data-view="phone"] #more { min-height: 44px; }
+:root[data-view="phone"] #more { min-height: 44px; border-color: var(--hairline); }
 :root[data-view="phone"] #ph-title {
   display: flex; align-items: center; flex: 1; min-width: 0;
   min-height: 44px;

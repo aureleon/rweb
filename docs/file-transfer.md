@@ -10,10 +10,10 @@ in 0.4.0 (2026-12-03), and for slow-link, naming, disconnect and Windows lock-ra
 
 With multiple hosts, listings and downloads go through the Rex that owns the selected session. The upload folder belongs to the bridge machine. The bridge refuses uploads for remote sessions; it does not paste a bridge-local file path into a remote shell. Clipboard images use the same upload rules.
 
-- **Download.** Open **Terminal tools → Download a file…** for a picker (folders first, filter, hidden-file switch, a typed
+- **Download.** Open **Tools → Download a file…** for a picker (folders first, filter, hidden-file switch, a typed
   `/path`, `~/path`, or Windows drive path `C:\path` plus Enter; UNC paths `\\...` and `//...` are refused) starting at the terminal's own folder. Tapping a file starts an ordinary
   browser download.
-- **Upload.** Open **Terminal tools → Upload files…** and select files on the device. The page uploads them one at a time and shows progress. Each file is saved in one folder the owner named, and its quoted real path (links resolved
+- **Upload.** Open **Tools → Upload files…** and select files on the device. The page uploads them one at a time and shows progress. Each file is saved in one folder the owner named, and its quoted real path (links resolved
   when rweb started) is pasted into the terminal (no Enter), with a trailing space so several uploads paste
   as separate words.
 - **Limits.** One transfer carries at most `--max-transfer-mb` (default 256) either way; at most 4 run at
