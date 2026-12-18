@@ -40,8 +40,7 @@ class PaneStatusTest(WorkspaceFixture):
         self.start('phone', 390, 844)
         self.snapshot([('b1', 'failed', {'exit_code': 2}), ('b3', 'working', {}), ('b2', 'passed', {'exit_code': 0})])
         group = self.loc('.phone-group').first
-        expect(group.locator('.group-toggle')).to_contain_text('1 failed · 1 working')
-        group.locator('.group-toggle').tap()
+        expect(group.locator('.status-summary')).to_have_count(0)
         expect(group.get_by_role('button', name='Editor', exact=True)).to_have_accessible_description('Failed · pane process exited 2')
         expect(self.loc('#tree').get_by_role('button', name='Build', exact=True)).to_have_accessible_description('Passed · pane process exited 0')
         self.snapshot([('b2', 'passed', {})])

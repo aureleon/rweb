@@ -165,6 +165,8 @@ class WorkspaceFixture(unittest.TestCase):
 
     def shot(self, name):
         if path := os.getenv('RWEB_SCREENSHOTS'):
+            if name == 'phone-list':
+                expect(self.loc('#notice')).to_be_hidden(timeout=7000)
             Path(path).mkdir(parents=True, exist_ok=True)
             self.page.screenshot(path=Path(path) / (name + '.png'), animations='disabled')
 
@@ -324,7 +326,6 @@ class LayoutTest(WorkspaceFixture):
         self.assertGreaterEqual(button['y'], bar['y'])
         self.assertLessEqual(button['y'] + button['height'], bar['y'] + bar['height'])
         self.page.mouse.move(0, 0)
-        self.shot('desktop')
         self.assertEqual([m for m in self.sent if m['t'] == 'move_pane'], [MOVE_BUILD])
         self.assertFalse(any(m['t'] in ('new_session', 'move_tab', 'new_terminal', 'split') for m in self.sent))
         # The read-only pane socket must open Build, but the user's terminal stays on Editor.
@@ -362,6 +363,7 @@ class LayoutTest(WorkspaceFixture):
         self.assertEqual([m['t'] for m in frames], ['key', 'key'], frames)
         self.assertEqual([(m['key']['key'], m['key']['mods'], m['key']['action'], m['key']['text'])
                           for m in frames], [('key_' + letter, 'ctrl', action, '') for action in ('press', 'release')])
+        self.assertEqual([m['key']['unshifted_codepoint'] for m in frames], [ord(letter)] * 2)
         self.main_sent.clear()
 
     def select_make(self, xterm):

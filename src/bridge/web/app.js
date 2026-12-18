@@ -28,6 +28,8 @@ const state = {
   retryTimer: 0,                          // Tailscale mode's backoff before the next connection
   linkChecked: false,                     // this connection's first message passed keys.js `looksLikeRweb` (token mode)
   tree: [], current: null,               // {session, block}
+  browseHost: null,
+  hosts: [],                             // [{name, id?, down}] of the Rex servers behind the tree, local first
   opened: false,                          // the bridge confirmed it shows `current` (see `ready`)
   openedFromAlert: false,                 // true when switched via an alert toast (wait for `opened`, no auto-focus)
   cols: 80, rows: 24, historyRows: 0,
@@ -191,7 +193,24 @@ for (const id of ['crumb-logo', 'list-logo']) {
 const writes = new Set(['in', 'key', 'paste', 'fit', 'term_action', 'ul', 'new_session', 'new_terminal', 'rename_session', 'rename_block', 'destroy_session', 'close_block', 'focus_block', 'focus_window', 'split', 'resize_split', 'size_pane', 'move_pane', 'swap_panes', 'move_tab', 'float', 'float_new', 'layer', 'place_layer']);
 function available() { return state.ws?.readyState === 1 && state.linkChecked && link.healthy && state.rexUp === true; }
 function canManage() { return available() && !state.observe; }
+function hostId(host) { return host?.id ?? host?.name; }
+function hostById(id) { return id == null ? undefined : state.hosts.find(host => hostId(host) === id); }
+function hostLabel(id) { return hostById(id)?.name || id; }
+function sessionOnline(id) {
+  if (!state.hosts.length || !id) return true;
+  if (!multiHost()) return !state.hosts[0].down;
+  const s = state.tree.find(s => s.id === id);
+  const host = hostById(s?.host);
+  return !!host && !host.down;
+}
+function localFiles() {
+  return !multiHost() || currentInfo()?.s.host === hostId(state.hosts[0]);
+}
 function send(obj) {
+  if (obj.t.startsWith('host_') && !canEditHosts()) return false;
+  if (writes.has(obj.t) && obj.t !== 'new_session' && !sessionOnline(obj.session || state.current?.session)) {
+    notice('Host unavailable: not sent'); return false;
+  }
   if (writes.has(obj.t) && !canManage()) { state.pendingNew = null; notice(whyNot()); return false; }
   if (state.ws?.readyState !== 1 || !state.linkChecked) return false;
   state.ws.send(JSON.stringify(obj)); return true;
@@ -199,11 +218,13 @@ function send(obj) {
 // `opened`: the bridge has said it shows state.current (an `opened` for it arrived). Until then the
 // bridge may still be on the terminal shown before, so nothing is typed and its output is not drawn.
 function ready() { return !!state.current && state.opened; }
-// Typing does not wait for `opened` on normal switches (the bridge preserves message order),
-// except when a switch was initiated from a terminal alert toast (wait until `opened` confirms).
-function canType() { return !!state.current && (!state.openedFromAlert || state.opened) && canManage(); }
+// Wait for the bridge to confirm an alert or multi-host switch before sending input.
+function canType() { return !!state.current && sessionOnline(state.current.session) && ((!multiHost() && !state.openedFromAlert) || state.opened) && canManage(); }
 // Why typing was refused, for the notice.
-function whyNot() { return !available() ? 'Not connected: not sent' : 'View only: not sent'; }
+function whyNot() {
+  if (!available() || !sessionOnline(state.current?.session)) return 'Not connected: not sent';
+  return state.observe ? 'View only: not sent' : 'Waiting for the selected terminal';
+}
 
 function syncLatchButtons() {
   for (const b of document.querySelectorAll('#keys [data-latch]')) {
@@ -312,6 +333,7 @@ function sendImagePaste(file, view) {
   if (!view) view = holdView();
   if (!view) return false;
   if (!canType()) { notice(whyNot()); return true; }
+  if (!localFiles()) { notice('Image uploads are only available on the bridge host'); return true; }
   if (!state.canUpload) { notice('The clipboard holds an image; uploads are off. Start rweb with --enable-file-transfer --upload-dir to paste it as a file.'); return true; }
   const named = file.name ? file : new File([file], K.clipboardImageName(new Date(), file.type), {type: file.type});
   xf.queue.push({file: named, term: {session: view.session, block: view.block}, view});
@@ -658,14 +680,14 @@ function playAlertChime(kind) {
 function termLabels(session, block) {
   for (const s of state.tree) if (s.id === session) {
     const b = s.blocks.find(x => x.id === block);
-    return {session: s.label, block: b ? b.label : ''};
+    return {session: sessionPath(s), block: b ? b.label : ''};
   }
   return {session: '', block: ''};
 }
 
 function hostName() {
   // Loopback tunnels commonly differ only by port. Do not display or save the token path.
-  return state.hostAlias || K.hostLabel(location.hostname) || location.host;
+  return (multiHost() && (hostLabel(currentInfo()?.s.host) || browsingHost()?.name)) || state.hostAlias || K.hostLabel(location.hostname) || location.host;
 }
 function renderHost() {
   const host = hostName();
@@ -823,6 +845,7 @@ function renderStatus() {
   else if (!state.ws || state.ws.readyState !== 1) { cls = 'warn'; label = 'reconnecting'; banner = 'Reconnecting…'; }
   else if (!link.healthy) { cls = 'warn'; label = 'connection stalled'; banner = 'Connection stalled: typing is paused until it recovers.'; }
   else if (!state.rexUp) { cls = 'bad'; label = 'Rex unreachable'; banner = 'Rex is not reachable. This page will reconnect when it is back.'; bad = true; }
+  else if (state.current && !sessionOnline(state.current.session)) { cls = 'warn'; label = 'Session unavailable'; banner = 'The selected session is unavailable. Pick a terminal from the list.'; }
   else if (state.observe) { banner = state.locked ? 'View only (locked by the server): nothing you do here changes anything.' : 'View only: typing and changes are off.'; }
   else if (state.exited !== null) { banner = `The program in this terminal exited (${state.exited}).`; }
   dot.className = 'dot ' + cls; dot.setAttribute('aria-label', label); dot.title = label;
@@ -941,16 +964,35 @@ setInterval(() => {
 
 function handleMessage(m) {
   switch (m.t) {
-    case 'mode': state.tokenMode = K.tokenModeFrom(state.tokenMode, m); setDebug(K.debugOn(dbgAsked, m)); state.canDownload = !!m.download; state.canUpload = !!m.upload; if (m.observe && !state.observe) stopUploadsForObserve(); state.observe = m.observe; state.locked = m.locked; state.rexUp = m.rex_up; state.update = K.updateVersion(m); state.version = K.pageVersion(m); renderUpdate(); updateControls(); renderStatus(); renderSplit(); break;
+    case 'mode':
+      state.tokenMode = K.tokenModeFrom(state.tokenMode, m);
+      setDebug(K.debugOn(dbgAsked, m));
+      state.canDownload = !!m.download; state.canUpload = !!m.upload;
+      if (m.observe && !state.observe) stopUploadsForObserve();
+      state.observe = m.observe; state.locked = m.locked; state.rexUp = m.rex_up;
+      state.update = K.updateVersion(m); state.version = K.pageVersion(m);
+      renderUpdate(); updateControls(); renderStatus(); renderSplit();
+      break;
     case 'rex': state.rexUp = m.up; if (!m.up) clearAllAlerts(); renderStatus(); if (m.up) retryOpenNow(); break;
     case 'tree': {
       state.haveTree = true;
       const prevTree = state.tree;
-      state.tree = m.sessions; pruneAlerts(); renderAll(); maybeRestore();
+      const selectedHost = currentInfo()?.s.host;
+      const previousHost = hostById(selectedHost);
+      const previousLocal = state.hosts[0];
+      state.tree = m.sessions; state.hosts = m.hosts || []; pruneAlerts();
+      if (state.browseHost && !hostById(state.browseHost)) state.browseHost = null;
+      const selected = hostById(selectedHost);
+      if (previousHost && previousHost !== previousLocal && !selected) {
+        showHostUnavailable(previousHost.name, false);
+      } else if (multiHost() && selected?.down) {
+        closePop(); clearView('Sessions unavailable'); notice(selected.name + ' is offline');
+      }
+      renderAll(); maybeRestore();
       // Thumbnails and pane sizes of terminals that are gone are dropped, so neither grows without bound.
       for (const k of [...peeks.keys()]) { let sb = null; try { sb = JSON.parse(k); } catch {} if (!Array.isArray(sb) || !knownInTree(sb[0], sb[1])) peeks.delete(k); }
       for (const key of pausedPanes.keys()) if (!knownInTree(...JSON.parse(key))) pausedPanes.delete(key);
-      for (const b of [...split.sizes.keys()]) if (!state.tree.some(x => x.blocks.some(y => y.id === b))) split.sizes.delete(b);
+      for (const key of split.sizes.keys()) if (!knownInTree(...JSON.parse(key))) split.sizes.delete(key);
       sizeChangedPanes();
       const pn = state.pendingNew;                               // a terminal was just added with +: switch to it
       if (pn) {
@@ -988,7 +1030,7 @@ function handleMessage(m) {
       state.exited = (m.exited !== undefined && m.exited !== null) ? m.exited : null;
       $('empty').hidden = true; $('pane').hidden = false; $('keys').hidden = false;
       renderPhoneChrome();
-      term.resize(m.cols, m.rows); split.sizes.set(m.block, {cols: m.cols, rows: m.rows}); renderSplit(); layout(); updateControls(); renderStatus();
+      term.resize(m.cols, m.rows); split.sizes.set(K.alertKey(m.session, m.block), {cols: m.cols, rows: m.rows}); renderSplit(); layout(); updateControls(); renderStatus();
       // An open reply can arrive after the user starts searching or opens a dialog.
       const editing = document.activeElement?.closest('input, textarea, select, [contenteditable="true"], dialog');
       if (focusOnOpen() && !fromAlert && (!editing || $('term').contains(editing))) term.focus();
@@ -1018,7 +1060,13 @@ function handleMessage(m) {
     case 'alert': onAlert(m); break;
     case 'exited': if (ready()) { state.exited = m.code; renderStatus(); } break;
     // A late `closed` for a terminal the page has left since is not about the one it shows (H3).
-    case 'closed': if (K.aboutTerm(m, state.current)) showEmpty('That terminal was closed.'); break;
+    case 'closed':
+      if (K.aboutTerm(m, state.current)) {
+        if (m.reason === 'host_removed' || m.reason === 'host_changed') {
+          showHostUnavailable(hostLabel(currentInfo()?.s.host), m.reason === 'host_changed');
+        } else showEmpty('That terminal was closed.');
+      }
+      break;
     case 'notice': notice(m.msg); break;
     case 'error': onError(m); break;
     case 'text': {
@@ -1127,6 +1175,13 @@ function forgetLast(t) {
 }
 
 function showEmpty(text) { forgetLast(state.current); clearView(text); }
+function showHostUnavailable(name, changed) {
+  closePop();
+  const message = changed ? 'Host endpoint changed' : 'Host removed';
+  showEmpty(message);
+  if (isPhone()) { closeSwitcher(); phoneShow('list'); }
+  notice(name ? (changed ? 'Endpoint changed for ' + name : name + ' was removed') : message);
+}
 function clearView(text) {
   state.info = null; renderInfo(); forgetPaste(); stopRestore(); copyPendingView = null;
   state.pendingNew = null; state.current = null; state.opened = false; state.openedFromAlert = false; state.exited = null; state.viewGen++;
@@ -1139,8 +1194,9 @@ function clearView(text) {
 // ---- the tree, tabs and controls ----
 function currentInfo() {
   if (!state.current) return null;
-  for (const s of state.tree) for (const b of s.blocks) if (b.id === state.current.block) return {s, b};
-  return null;
+  const s = state.tree.find(s => s.id === state.current.session);
+  const b = s?.blocks.find(b => b.id === state.current.block);
+  return b ? {s, b} : null;
 }
 function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
 function iconButton(text, label, on) { const b = el('button', 'small', text); b.setAttribute('aria-label', label); b.title = label; b.onclick = on; b.disabled = !canManage(); return b; }
@@ -1152,10 +1208,13 @@ function listEmptyText(q) {
 }
 function updateWorkspace() {
   if (state.current) return;
-  const empty = state.haveTree && !state.tree.length && available();
-  $('empty-message').textContent = state.tree.length ? 'Pick a terminal from the list.' : listEmptyText('');
-  $('find-terminal').hidden = !state.tree.length;
-  $('empty-create').hidden = !empty || !canManage();
+  const host = multiHost() ? browsingHost() : null;
+  const hasSessions = host ? state.tree.some(s => s.host === hostId(host)) : state.tree.length > 0;
+  const empty = state.haveTree && !hasSessions && available() && !host?.down;
+  $('empty-message').textContent = !state.haveTree || !available() ? listEmptyText('') : host?.down ? host.name + ' is offline.'
+    : hasSessions ? 'Pick a terminal from the list.' : host ? 'No sessions on ' + host.name + '.' : listEmptyText('');
+  $('find-terminal').hidden = !hasSessions || !!host?.down;
+  $('empty-create').hidden = !empty || $('new-session').disabled;
   const placeholder = $('tree').querySelector('.pempty');
   if (placeholder && !state.tree.length) placeholder.textContent = listEmptyText($('list-search').value.trim());
 }
@@ -1187,6 +1246,7 @@ function pollInfo() {
   infoTimer = setTimeout(pollInfo, 4000);
 }
 function renderCrumb() {
+  renderHost();
   const info = currentInfo();
   $('crumb-session').textContent = info ? info.s.label : 'rweb';
   $('crumb-term').textContent = info ? info.b.label : '';
@@ -1266,7 +1326,7 @@ function sessionEntries(s) {
   return entries;
 }
 function matchingEntries(s, q) {
-  return sessionEntries(s).map(entry => ({...entry, hits: entry.blocks.filter(b => K.matchesFilter(q, s.label, entry.w?.label, b.label))})).filter(entry => entry.hits.length);
+  return sessionEntries(s).map(entry => ({...entry, hits: entry.blocks.filter(b => K.matchesFilter(q, sessionPath(s), entry.w?.label, b.label))})).filter(entry => entry.hits.length);
 }
 function searchPath(q, entries, w, b) {
   if (!q || !w?.label) return '';
@@ -1347,9 +1407,10 @@ function renderAttention() {
   toggle.hidden = !pending.length;
   toggle.classList.toggle('has-waiting', pending.length > 0);
   $('attention-count').textContent = String(pending.length);
+  toggle.title = multiHost() ? 'Blocked and failed panes across all hosts' : 'Blocked and failed panes';
   toggle.setAttribute('aria-pressed', String(state.attentionOnly));
   list.hidden = !state.attentionOnly; $('tree').hidden = state.attentionOnly;
-  $('rail-heading').textContent = state.attentionOnly ? 'Panes needing attention' : 'Sessions';
+  $('rail-heading').textContent = state.attentionOnly ? 'Panes needing attention' : multiHost() && $('list-search').value.trim() ? 'Results across hosts' : 'Sessions';
   if (!state.attentionOnly) {
     list.replaceChildren();
     if (toggleFocused && toggle.hidden) $('list-search').focus({preventScroll: true});
@@ -1362,7 +1423,7 @@ function renderAttention() {
     const s = state.tree.find(s => s.id === a.session), b = s?.blocks.find(b => b.id === a.block);
     if (!b) continue;
     const windowLabel = K.windowOf(s, b.id)?.label;
-    const path = [s.label, ...(windowLabel && windowLabel !== b.label ? [windowLabel] : []), b.label].join(' › ');
+    const path = [sessionPath(s), ...(windowLabel && windowLabel !== b.label ? [windowLabel] : []), b.label].join(' › ');
     const reason = a.kind === 'error' ? 'Program error' : K.detailLabel(a.detail);
     if (!K.matchesFilter(q, path, reason, a.body)) continue;
     const row = el('button', 'attention-row'); row.type = 'button'; row.dataset.target = K.alertKey(s.id, b.id);
@@ -1387,129 +1448,168 @@ function renderAttention() {
   list.replaceChildren(frag);
   if (focused || (toggleFocused && toggle.hidden)) (back || all || toggle).focus({preventScroll: true});
 }
+// The machines behind the sessions, in the order the bridge listed them. One server gets no
+// folders: the sidebar stays flat, exactly as it was.
+function hostGroups() {
+  const groups = new Map(state.hosts.map(h => [hostId(h), {...h, sessions: []}]));
+  for (const s of state.tree) {
+    const id = s.host || hostId(state.hosts[0]) || '';
+    if (!groups.has(id)) groups.set(id, {id, name: id, sessions: []});
+    groups.get(id).sessions.push(s);
+  }
+  return [...groups.values()];
+}
+function multiHost() { return state.hosts.length > 1; }
+function browsingHost() {
+  return hostById(state.browseHost) || state.hosts.find(h => !h.down) || state.hosts[0];
+}
+function pickHost(id) {
+  if (!hostById(id)) return;
+  state.browseHost = id; state.firstCreate = null; state.attentionOnly = false; $('list-search').value = '';
+  closePop(); renderAll();
+}
+$('host-picker').onclick = () => openPop($('host-picker'), pop => {
+  pop.append(el('div', 'host-menu-title', 'Browse sessions on'));
+  for (const [i, host] of state.hosts.entries()) {
+    const id = hostId(host), row = item(pop, host.name, () => pickHost(id));
+    row.setAttribute('role', 'menuitemradio'); row.setAttribute('aria-checked', String(id === hostId(browsingHost())));
+    row.classList.add('host-choice');
+    row.append(el('small', 'host-meta', host.down ? 'Offline' : i === 0 ? 'Local' : 'Remote'));
+  }
+});
+function sessionPath(s) { return multiHost() && s.host ? `${hostLabel(s.host)} › ${s.label}` : s.label; }
+function canCreateOn(host) {
+  const target = host ? hostById(host) : state.hosts[0];
+  return canManage() && (!state.hosts.length || (!!target && !target.down));
+}
+
+function sessionBox(s, q, folded, entries) {
+  const box = el('div', 'session'); box.dataset.session = s.id;
+  const name = el('div', 'name');
+  const expanded = !!q || !folded.has(s.id);
+  const fold = el('button', 'label', s.label); fold.type = 'button'; fold.dataset.fold = s.id;
+  if (multiHost()) fold.setAttribute('aria-label', 'Session ' + s.label);
+  fold.setAttribute('aria-expanded', String(expanded)); fold.onclick = () => toggleSession(s.id);
+  name.append(fold, rowMenu('Session actions for ' + s.label, pop => sessionMenu(pop, s)));
+  box.append(name);
+  function renameBlock(b) {
+    ask({title: 'Rename terminal', label: 'Name', value: b.label, ok: 'Rename'}).then(l => {
+      if (l) send({t: 'rename_block', session: s.id, block: b.id, label: l});
+    });
+  }
+  function closeBlock(b) {
+    confirmAction({title: 'Close terminal?', message: `The program running in "${b.label}" will end.`, ok: 'Close terminal'}).then(ok => {
+      if (ok) send({t: 'close_block', session: s.id, block: b.id});
+    });
+  }
+  function blockRow(b, path) {
+    const cur = state.current?.session === s.id && state.current.block === b.id;
+    const a = state.alerts.get(K.alertKey(s.id, b.id));
+    const row = el('div', 'block' + (cur ? ' current' : '') + (a ? ' needs-input' : ''));
+    const open = el('button', 'label', '');
+    markPane(open, s.id, b.id);
+    // The owner marker (a `•` for blocks another client sizes) read as noise next to every name;
+    // ownership still shows in the row's tooltip.
+    const label = el('span', 'tab-label', b.label);
+    if (path) label.append(el('span', 'dim', ' · ' + path));
+    open.append(label);
+    if (cur) open.setAttribute('aria-current', 'true');
+    if (b.owner) open.title = [open.title, 'Size controlled by another client'].filter(Boolean).join(' · ');
+    if (multiHost() && s.host) open.title = [hostLabel(s.host), open.title].filter(Boolean).join(' · ');
+    paneGesture(open, () => openBlock(s.id, b.id));
+    row.append(open);
+    row.append(rowMenu('Terminal actions for ' + b.label, pop => {
+      item(pop, 'Rename terminal…', () => { closePop(); renameBlock(b); }).disabled = !canManage();
+      const close = item(pop, 'Close terminal…', () => { closePop(); closeBlock(b); });
+      close.disabled = !canManage(); close.classList.add('danger');
+    }));
+    return row;
+  }
+  for (const {w, blocks, hits} of expanded ? entries : []) {
+    if (blocks.length === 1) {
+      for (const b of hits) box.append(blockRow(b, searchPath(q, entries, w, b)));
+      continue;
+    }
+    const group = el('div', 'pane-group'); group.setAttribute('role', 'group');
+    const name = w.label || blocks.map(b => b.label).join(', ');
+    group.setAttribute('aria-label', 'Joined panes: ' + name);
+    for (const b of hits) group.append(blockRow(b, searchPath(q, entries, w, b)));
+    group.append(paneLink()); box.append(group);
+  }
+  return box;
+}
+
 function renderSessionTree() {
   const root = $('tree'); root.replaceChildren();
-  if (isPhone()) { renderPhoneTree(root); return; }
   const q = $('list-search').value.trim(), folded = new Set(LS.get('folded', []));
-  for (const s of state.tree) {
-    const entries = matchingEntries(s, q);
-    if (!entries.length && !K.matchesFilter(q, s.label)) continue;
-    const box = el('div', 'session'); box.dataset.session = s.id;
-    const name = el('div', 'name');
-    const expanded = !!q || !folded.has(s.id);
-    const fold = el('button', 'label', s.label); fold.type = 'button'; fold.dataset.fold = s.id;
-    fold.setAttribute('aria-expanded', String(expanded)); fold.onclick = () => toggleSession(s.id);
-    name.append(fold, rowMenu('Session actions for ' + s.label, pop => sessionMenu(pop, s)));
-    box.append(name);
-    function terminalActions(pop, b) {
-      item(pop, 'Rename terminal…', async () => {
-        closePop(); const l = await ask({title: 'Rename terminal', label: 'Name', value: b.label, ok: 'Rename'});
-        if (l) send({t: 'rename_block', session: s.id, block: b.id, label: l});
-      }).disabled = !canManage();
-      const close = item(pop, 'Close terminal…', async () => {
-        closePop();
-        if (await confirmAction({title: 'Close terminal?', message: `The program running in "${b.label}" will end.`, ok: 'Close terminal'}))
-          send({t: 'close_block', session: s.id, block: b.id});
-      });
-      close.disabled = !canManage(); close.classList.add('danger');
+  const many = multiHost(), scope = browsingHost();
+  $('host-picker').hidden = !many; $('list-brand').hidden = many;
+  $('list-search').placeholder = many ? 'Search all hosts' : 'Search sessions';
+  $('list-search').setAttribute('aria-label', many ? 'Search sessions and terminals across all hosts' : 'Search sessions and terminals');
+  if (many) {
+    $('browse-host').textContent = scope.name;
+    $('host-picker').setAttribute('aria-label', 'Switch host: ' + scope.name);
+    $('host-picker').title = 'Browse hosts (currently ' + scope.name + ')';
+  }
+  for (const g of hostGroups()) {
+    if (many && !q && hostId(scope) !== hostId(g)) continue;
+    const boxes = [];
+    for (const s of g.sessions) {
+      const entries = matchingEntries(s, q);
+      if (entries.length || K.matchesFilter(q, sessionPath(s))) boxes.push(isPhone() ? phoneSessionBox(s, q, folded, entries) : sessionBox(s, q, folded, entries));
     }
-    function blockRow(b, path) {
-      const cur = state.current && state.current.block === b.id;
-      const a = state.alerts.get(K.alertKey(s.id, b.id));
-      const row = el('div', 'block' + (cur ? ' current' : '') + (a ? ' needs-input' : ''));
-      const open = el('button', 'label', '');
-      markPane(open, s.id, b.id);
-      const label = el('span', 'tab-label', b.label + (b.owner ? ' •' : ''));
-      if (path) label.append(el('span', 'dim', ' · ' + path));
-      open.append(label);
-      if (cur) open.setAttribute('aria-current', 'true');
-      if (b.owner) open.title = [open.title, 'Size controlled by another client'].filter(Boolean).join(' · ');
-      paneGesture(open, () => openBlock(s.id, b.id));
-      row.append(open);
-      row.append(rowMenu('Terminal actions for ' + b.label, pop => terminalActions(pop, b)));
-      return row;
-    }
-    for (const {w, blocks, hits} of expanded ? entries : []) {
-      if (blocks.length === 1) {
-        for (const b of hits) box.append(blockRow(b, searchPath(q, entries, w, b)));
-        continue;
-      }
-      const group = el('div', 'pane-group'); group.setAttribute('role', 'group');
-      const name = w.label || blocks.map(b => b.label).join(', ');
-      group.setAttribute('aria-label', 'Joined panes: ' + name);
-      for (const b of hits) group.append(blockRow(b, searchPath(q, entries, w, b)));
-      const rail = el('span', 'pane-link'); rail.setAttribute('aria-hidden', 'true');
-      rail.append(splitTag()); group.append(rail); box.append(group);
-    }
-    root.append(box);
+    if (!many) { for (const box of boxes) root.append(box); continue; }
+    if (!boxes.length && q && !K.matchesFilter(q, g.name)) continue;
+    const group = el('div', 'hostfolder'); group.dataset.host = hostId(g);
+    group.setAttribute('role', 'group'); group.setAttribute('aria-label', 'Host ' + g.name);
+    if (q) group.append(el('h3', 'search-host', g.name));
+    if (g.down || !boxes.length) group.append(el('p', 'host-note', g.down ? 'Sessions unavailable · host offline' : 'No sessions on this host.'));
+    if (g.down) for (const box of boxes) for (const button of box.querySelectorAll('button:not([data-fold])')) button.disabled = true;
+    group.append(...boxes); root.append(group);
   }
   if (!root.childElementCount) root.append(el('div', 'dim pempty', listEmptyText(q)));
 }
 
-const expandedPhoneGroups = new Set();
-function renderPhoneTree(root) {
-  const q = $('list-search').value.trim();
-  const folded = new Set(LS.get('folded', []));
-  let any = false;
-  for (const s of state.tree) {
-    const entries = matchingEntries(s, q);
-    if (!entries.length && !K.matchesFilter(q, s.label)) continue;
-    any = true;
-    const open = !!q || !folded.has(s.id);
-    const box = el('section', 'psession'), head = el('div', 'phead');
-    box.dataset.session = s.id;
-    const fold = el('button', 'pfold', '');
-    fold.append(el('span', 'plabel', s.label), el('span', 'pchev', '›'));
-    fold.setAttribute('aria-expanded', String(open));
-    fold.setAttribute('aria-label', `${s.label}, ${s.blocks.length} terminals`);
-    fold.dataset.fold = s.id; fold.onclick = () => toggleSession(s.id);
-    head.append(fold, el('span', 'spacer'));
-    head.append(iconButton('+', `New terminal in ${s.label}`, () => send({t: 'new_terminal', session: s.id})));
-    const more = iconButton('⋯', `Session ${s.label}`, () => openPop(more, pop => sessionMenu(pop, s)));
-    more.disabled = false; more.setAttribute('aria-haspopup', 'menu');
-    head.append(more);
-    box.append(head);
-    if (open) {
-      const card = el('div', 'pcard');
-      for (const {w, blocks, hits} of entries) {
-        let parent = card;
-        if (blocks.length > 1 && !q) {
-          const key = JSON.stringify([s.id, w.id]), names = blocks.map(b => b.label).join(' · ');
-          const group = el('div', 'phone-group'), toggle = el('button', 'prow group-toggle');
-          const text = el('span', 'ptext'); text.append(el('span', 'pname', w.label || names));
-          if (w.label) text.append(el('span', 'psub', names));
-          toggle.append(splitTag(), text);
-          const summary = statusSummary(s.id, blocks);
-          if (summary) { text.append(summary); toggle.setAttribute('aria-description', summary.textContent); }
-          toggle.append(el('span', 'pchev', '›'));
-          toggle.setAttribute('aria-label', 'Joined panes: ' + names);
-          toggle.setAttribute('aria-expanded', String(expandedPhoneGroups.has(key)));
-          parent = el('div', 'group-panes'); parent.hidden = !expandedPhoneGroups.has(key);
-          toggle.onclick = () => {
-            if (parent.hidden) expandedPhoneGroups.add(key); else expandedPhoneGroups.delete(key);
-            parent.hidden = !parent.hidden; toggle.setAttribute('aria-expanded', String(!parent.hidden));
-          };
-          group.append(toggle, parent); card.append(group);
-        }
-        for (const b of hits) {
-          const a = state.alerts.get(K.alertKey(s.id, b.id));
-          const row = el('button', 'prow' + (a ? ' needs-input' : ''));
-          const tile = el('span', 'tile', K.tileLetter(b.label)); tile.setAttribute('aria-hidden', 'true');
-          const text = el('span', 'ptext'); text.append(el('span', 'pname', b.label));
-          const path = searchPath(q, entries, w, b);
-          if (path) text.append(el('span', 'psub', path));
-          row.append(tile, text);
-          markPane(row, s.id, b.id);
-          const chevron = el('span', 'pchev', '›'); chevron.setAttribute('aria-hidden', 'true'); row.append(chevron);
-          if (state.current?.session === s.id && state.current.block === b.id) row.setAttribute('aria-current', 'true');
-          paneGesture(row, () => openBlock(s.id, b.id)); parent.append(row);
-        }
+function paneLink() {
+  const rail = el('span', 'pane-link'); rail.setAttribute('aria-hidden', 'true');
+  rail.append(splitTag()); return rail;
+}
+function phoneSessionBox(s, q, folded, entries) {
+  const open = !!q || !folded.has(s.id);
+  const box = el('section', 'psession'), head = el('div', 'phead');
+  box.dataset.session = s.id;
+  const fold = el('button', 'pfold', '');
+  fold.append(el('span', 'plabel', s.label), el('span', 'pchev', '›'));
+  fold.setAttribute('aria-expanded', String(open));
+  fold.setAttribute('aria-label', `${multiHost() ? 'Session ' : ''}${s.label}, ${s.blocks.length} terminals`);
+  fold.dataset.fold = s.id; fold.onclick = () => toggleSession(s.id);
+  const more = rowMenu(`Session ${s.label}`, pop => sessionMenu(pop, s));
+  more.disabled = false;
+  head.append(fold, more); box.append(head);
+  if (open) {
+    const card = el('div', 'pcard');
+    for (const {w, blocks, hits} of entries) {
+      let parent = card;
+      if (blocks.length > 1) {
+        parent = el('div', 'pane-group phone-group'); parent.setAttribute('role', 'group');
+        parent.setAttribute('aria-label', 'Joined panes: ' + (w.label || blocks.map(b => b.label).join(', ')));
+        parent.append(paneLink()); card.append(parent);
       }
-      box.append(card);
+      for (const b of hits) {
+        const a = state.alerts.get(K.alertKey(s.id, b.id));
+        const row = el('button', 'prow' + (a ? ' needs-input' : ''));
+        const text = el('span', 'ptext'); text.append(el('span', 'pname', b.label));
+        const path = searchPath(q, entries, w, b);
+        if (path) text.append(el('span', 'psub', path));
+        row.append(text);
+        markPane(row, s.id, b.id);
+        if (state.current?.session === s.id && state.current.block === b.id) row.setAttribute('aria-current', 'true');
+        paneGesture(row, () => openBlock(s.id, b.id)); parent.append(row);
+      }
     }
-    root.append(box);
+    box.append(card);
   }
-  if (!any) root.append(el('div', 'dim pempty', listEmptyText(q)));
+  return box;
 }
 function sessionMenu(pop, s) {
   item(pop, 'New terminal', () => { closePop(); send({t: 'new_terminal', session: s.id}); }).disabled = !canManage();
@@ -1618,9 +1718,17 @@ $('pill-add').onclick = () => splitPane(false);
 // After a split or a border moved from this page, the panes it touched are sized to their new rects
 // (owner, 2026-12-05; keys.js `paneSizeRequests`). Rex applies a size only when no other client owns
 // the terminal, so a layout Rex.app shows keeps Rex.app's sizes.
+function paneSizes(s) {
+  const sizes = new Map();
+  for (const b of s.blocks) {
+    const size = split.sizes.get(K.alertKey(s.id, b.id));
+    if (size) sizes.set(b.id, size);
+  }
+  return sizes;
+}
 function notePaneChange(ses, w) {
   if (!ses || !w || !canManage()) { state.pendingSize = null; return; }
-  const sizes = new Map(split.sizes);
+  const sizes = paneSizes(ses);
   if (state.current && state.current.session === ses.id && state.cols > 0 && state.rows > 0) sizes.set(state.current.block, {cols: state.cols, rows: state.rows});
   const grid = K.windowGrid(w, sizes);
   state.pendingSize = grid ? {session: ses.id, win: w.id, rects: K.paneRects(w), grid, at: Date.now()} : null;
@@ -1636,7 +1744,7 @@ function sizeChangedPanes() {
   state.pendingSize = null;
   // The sizes known for these panes are from before the change: dropped, so the split is judged from the
   // panes that report a size (the open one does at once) until each pane's own view says it.
-  for (const r of reqs) { split.sizes.delete(r.b); send({t: 'size_pane', session: ps.session, block: r.b, cols: r.cols, rows: r.rows}); }
+  for (const r of reqs) { split.sizes.delete(K.alertKey(ps.session, r.b)); send({t: 'size_pane', session: ps.session, block: r.b, cols: r.cols, rows: r.rows}); }
 }
 function splitPane(below) {
   const info = currentInfo(); if (!info || !canManage()) return;
@@ -1690,12 +1798,12 @@ function renderSwitcher() {
     card.onclick = () => { closeSwitcher(); pickTab(s.id, t); };
     grid.append(card);
   }
-  $('sw-session').textContent = s.label;
+  $('sw-session').textContent = sessionPath(s);
   const dots = $('sw-dots'); dots.replaceChildren();
   state.tree.forEach((x, i) => {
     const d = el('button', 'swdot'); d.type = 'button'; d.setAttribute('role', 'tab');
     d.dataset.switchTarget = 'session:' + x.id;
-    d.setAttribute('aria-label', `${x.label} (session ${i + 1} of ${state.tree.length})`);
+    d.setAttribute('aria-label', `${sessionPath(x)} (session ${i + 1} of ${state.tree.length})`);
     d.setAttribute('aria-selected', String(x.id === s.id));
     d.onclick = () => { sw.session = x.id; renderSwitcher(); };
     dots.append(d);
@@ -1860,9 +1968,11 @@ onSwipe($('bar'), dir => {
 onSwipe($('sw-grid'), dir => switcherStep(dir));
 
 function updateControls() {
-  $('new-session').disabled = !canManage();
-  $('new-session').title = canManage() ? '' : whyNot();
-  $('tab-add').disabled = $('pill-add').disabled = !canManage();
+  const target = multiHost() ? browsingHost() : null;
+  $('new-session').disabled = !canCreateOn(hostId(target));
+  $('new-session').setAttribute('aria-label', target ? 'New session on ' + target.name : 'New session');
+  $('new-session').title = $('new-session').disabled ? 'Session creation unavailable' : $('new-session').getAttribute('aria-label');
+  $('tab-add').disabled = $('pill-add').disabled = !canManage() || !sessionOnline(state.current?.session);
   { const eye = $('list-eye'); eye.setAttribute('aria-pressed', String(state.observe)); eye.disabled = state.locked || !available(); eye.title = state.locked ? 'View only (locked by the server)' : 'View only'; }
   $('menu').setAttribute('aria-expanded', String($('list').classList.contains('open')));
   const fit = $('pop-fit'); if (fit) fit.disabled = !ready() || !canManage();
@@ -1873,7 +1983,9 @@ function updateControls() {
 // `restoring`: reopening the terminal this device had open (see `openRetry`), not the person's choice.
 // `fromAlert`: switched from an alert toast; do not auto-focus and wait for `opened` before typing.
 function openBlock(session, block, restoring, fromAlert) {
-  if (!available()) { notice('Not connected: terminal not opened'); return; }
+  if (!available() || (state.tree.some(s => s.id === session) && !sessionOnline(session))) { notice('Not connected: terminal not opened'); return; }
+  const host = state.tree.find(s => s.id === session)?.host;
+  if (host) state.browseHost = host;
   lastFit = '';
   if (restoring) startRestore(); else stopRestore();
   state.pendingNew = null;
@@ -1937,17 +2049,18 @@ function renderSplit() {
   const sw = (views.now && !isPhone()) ? splitWindow() : null;
   const w = sw && sw.w;
   // While a pane of the same window opens, the split stays as drawn (its view keeps showing it).
-  if (!ready() && split.live && w && w.id === split.win && !split.enlarged) return;
+  const winKey = w && JSON.stringify([sw.info.s.id, w.id]);
+  if (!ready() && split.live && w && winKey === split.win && !split.enlarged) return;
   let live = false;
   if (w) {
-    if (split.win !== w.id) {
-      split.win = w.id; split.enlarged = null;
+    if (split.win !== winKey) {
+      split.win = winKey; split.enlarged = null;
       // Rex's own zoom is where the page starts, once per window.
       const z = K.rexZoom(w);
-      if (z && !split.zoomSeen.has(w.id)) { split.zoomSeen.add(w.id); split.enlarged = z; if (z !== sw.info.b.id && w.panes.some(p => p.b === z && p.t !== false)) { pickPane(sw.info.s.id, z); return; } }
+      if (z && !split.zoomSeen.has(winKey)) { split.zoomSeen.add(winKey); split.enlarged = z; if (z !== sw.info.b.id && w.panes.some(p => p.b === z && p.t !== false)) { pickPane(sw.info.s.id, z); return; } }
     }
     if (split.enlarged && !w.panes.some(p => p.b === split.enlarged)) split.enlarged = null;
-    const d = K.splitDecision({w, setting: layoutSetting(), view: views.now.view, kindOk: termKind === 'wterm', W: stage.clientWidth, H: stage.clientHeight, sizes: split.sizes});
+    const d = K.splitDecision({w, setting: layoutSetting(), view: views.now.view, kindOk: termKind === 'wterm', W: stage.clientWidth, H: stage.clientHeight, sizes: paneSizes(sw.info.s)});
     split.why = d.why;
     live = d.live && !split.enlarged && ready();
   } else split.win = null;
@@ -2154,7 +2267,7 @@ function paneConnect(v) {
     let m; try { m = JSON.parse(ev.data); } catch { return; }
     if (m.t === 'opened' && m.session === v.sid && m.block === v.bid) {
       v.opened = true; v.awaitSnapshot = performance.now();
-      split.sizes.set(v.bid, {cols: m.cols, rows: m.rows});
+      split.sizes.set(v.key, {cols: m.cols, rows: m.rows});
       v.term.resize(m.cols, m.rows); fitPaneView(v);
     } else if (m.t === 'closed' || m.t === 'error' && m.for === 'open' || m.t === 'rex' && !m.up) ws.close();
   };
@@ -2510,14 +2623,18 @@ function closeListIfNarrow() { if (views.now.overlay) setList(false); }
 $('menu').onclick = () => setList(!$('list').classList.contains('open'));
 $('scrim').onclick = () => setList(false);
 $('empty-create').onclick = () => $('new-session').click();
-$('new-session').onclick = async () => {
-  if (!canManage()) return notice(whyNot());
-  const first = !state.tree.length && !state.current ? state.viewGen : null;
-  const l = await ask({title: 'New session', label: 'Name (optional)', value: '', ok: 'Create', optional: true});
-  if (l !== null && send({t: 'new_session', ...(l ? {label: l} : {})})) {
+async function createSessionOn(host) {
+  if (!canCreateOn(host)) return notice('Session creation is unavailable');
+  const emptyHost = host ? !state.tree.some(s => s.host === host) : !state.tree.length;
+  const first = emptyHost && !state.current ? state.viewGen : null;
+  const l = await ask({title: host ? `New session on ${hostLabel(host)}` : 'New session', label: 'Name (optional)', value: '', ok: 'Create', optional: true});
+  if (l === null) return;
+  if (!canCreateOn(host)) return notice('Session creation is unavailable');
+  if (send({t: 'new_session', ...(l ? {label: l} : {}), ...(host ? {host} : {})})) {
     state.firstCreate = first;
   }
-};
+}
+$('new-session').onclick = () => createSessionOn(multiHost() ? hostId(browsingHost()) : null);
 
 // ---- popovers: the ... menu and the terminal switcher ----
 let popFor = null;
@@ -2535,6 +2652,7 @@ function openPop(anchor, build, title) {
   const pop = $('pop'); pop.replaceChildren();
   const sheet = typeof title === 'string';
   pop.classList.toggle('sheet', sheet);
+  pop.classList.toggle('host-pop', anchor === $('host-picker'));
   if (sheet) {
     pop.style.top = ''; pop.style.left = '';
     const t = el('div', 'sheet-title');
@@ -2549,7 +2667,7 @@ function openPop(anchor, build, title) {
     // Below the button, or above it when it sits low (the phone list's bottom bar).
     const below = r.bottom + 4 + h <= innerHeight || r.top < innerHeight / 2;
     pop.style.top = Math.round(below ? r.bottom + 4 : Math.max(6, r.top - 4 - h)) + 'px';
-    pop.style.left = Math.max(6, Math.min(innerWidth - pop.offsetWidth - 6, r.right - pop.offsetWidth)) + 'px';
+    pop.style.left = Math.max(6, Math.min(innerWidth - pop.offsetWidth - 6, anchor === $('host-picker') ? r.left : r.right - pop.offsetWidth)) + 'px';
   }
   anchor.setAttribute('aria-expanded', 'true'); popFor = anchor;
   const first = pop.querySelector('button:not(:disabled)'); if (first) first.focus();
@@ -2608,8 +2726,8 @@ function buildActions(pop) {
   clip.disabled = !ready(); clip.title = 'Shows the last text a program such as vim or tmux copied inside the terminal, so you can copy it to your phone';
   clip.append(el('small', 'hint', 'What vim, tmux or similar last copied'));
   item(pop, 'Paste…', () => { closePop(); doPaste(); }, 'pop-paste').disabled = !ready() || !canManage();
-  if (state.canDownload) item(pop, 'Download a file…', () => { closePop(); openFiles(); }, 'pop-dl').disabled = !ready() || !canManage();
-  if (state.canUpload) item(pop, 'Upload files…', () => { closePop(); xf.pick = holdView(); $('upfile').click(); }, 'pop-ul').disabled = !ready() || !canManage();
+  if (state.canDownload) item(pop, 'Download a file…', () => { closePop(); openFiles(); }, 'pop-dl').disabled = !ready() || !canManage() || !sessionOnline(state.current?.session);
+  if (state.canUpload && localFiles()) item(pop, 'Upload files…', () => { closePop(); xf.pick = holdView(); $('upfile').click(); }, 'pop-ul').disabled = !ready() || !canManage();
   const held = holdView();
   item(pop, 'Find in this pane…', () => {
     closePop();
@@ -2842,6 +2960,7 @@ function buildSettings(root) {
   if (state.version) about.append(el('small', 'hint', `Version ${state.version}`));
   updateControls();
 }
+// ---- SSH host management (authenticated bridge, independent of the Rex connection) ----
 $('tab-menu').onclick = () => openPop($('tab-menu'), pop => {
   const info = currentInfo(); if (!info) return; const {s, b} = info;
   const {w, p} = currentPaneInWindow(s, b.id);
