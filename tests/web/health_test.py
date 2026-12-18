@@ -53,6 +53,19 @@ class HealthTest(unittest.TestCase):
         self.emit(i, t='opened', session='s1', block=block, cols=56, rows=24, history_rows=0)
         self.sockets[i].send(fixture.OUTPUT[block])
 
+    def test_first_session_uses_returned_target(self):
+        self.control()
+        expect(self.loc('#empty-message')).to_contain_text('Loading')
+        self.mode(0)
+        self.emit(0, t='tree', sessions=[])
+        self.loc('#empty-create').click()
+        self.loc('#dlg-ok').click()
+        expect(self.loc('#find-terminal')).to_be_visible()
+        self.assertFalse(any(m['t'] == 'open' for _, m in self.frames))
+        self.emit(0, t='session_created', session='s2', block='b4')
+        expect(self.loc('#crumb-term')).to_have_text('Unit tests')
+        self.assertIn((0, {'t': 'open', 'session': 's2', 'block': 'b4'}), self.frames)
+
     def test_phone_disconnect_cancels_create(self):
         self.control('phone')
         self.mode(0)
@@ -83,6 +96,25 @@ class HealthTest(unittest.TestCase):
         self.emit(0, t='rex', up=True)
         expect(self.loc('#new-session')).to_be_enabled()
         self.assertFalse(any(m['t'] in ('rename_block', 'new_session') for _, m in self.frames))
+
+    def test_device_fallback_when_session_storage_is_blocked(self):
+        self.start('desktop', 1440, 900)
+        self.loc('#tree').get_by_role('button', name='Build', exact=True).click()
+        self.page.add_init_script("Object.defineProperty(window, 'sessionStorage', {get() {throw Error('denied')}})")
+        self.page.reload()
+        expect(self.loc('#crumb-term')).to_have_text('Build')
+
+    def test_tab_keeps_its_own_terminal(self):
+        self.start('desktop', 1440, 900)
+        self.loc('#tree').get_by_role('button', name='Build', exact=True).click()
+        second = self.page.context.new_page()
+        second.goto(fixture.ORIGIN)
+        expect(second.locator('#crumb-term')).to_have_text('Build')
+        second.locator('#tree').get_by_role('button', name='Editor', exact=True).click()
+        self.page.reload()
+        expect(self.loc('#crumb-term')).to_have_text('Build')
+        second.reload()
+        expect(second.locator('#crumb-term')).to_have_text('Editor')
 
     def test_secondary_stall_requires_snapshot_and_manual_retry(self):
         self.control()

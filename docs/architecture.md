@@ -296,7 +296,7 @@ The session tree identifies Rex sessions, windows, and panes. The sidebar and ta
 
 The focused pane uses the main WebSocket. With wterm and enough space, tablet and desktop views open output-only sockets for the other visible terminals. A paused secondary pane keeps its last output until a fresh redraw arrives. Behind an SSH tunnel, reconnecting it requires a user action. The phone uses the main terminal and a switcher instead of extra live panes.
 
-The browser keeps its last terminal and device preferences, including the host alias, in `localStorage`. The alias is a display label, not an address or access rule.
+The browser keeps its last terminal in `sessionStorage` for each tab. Device preferences, including the host alias, use `localStorage`. The alias is a display label, not an address or access rule.
 
 ## Input, from the browser to Rex
 
@@ -325,7 +325,7 @@ logged only with `--debug-input`). rweb to browser: `tree` (including per-window
 `layers`), `opened`, `theme`, `exited`, `closed`, `alert` (waiting-for-input, bell and OSC 9/777 notifications
 across all sessions via `event_scope: "all"` and `alert.zig`, sanitized and rate-limited per terminal and
 hub-wide),
-`mode` (what this page may do, `version`, this rweb's, and `update`, a newer release), `rex` (Rex
+`session_created` (the new session and terminal IDs returned to the requester), `mode` (what this page may do, `version`, this rweb's, and `update`, a newer release), `rex` (Rex
 up or down), `info`, `text`, `clip`, `peek`, `ls`, `xfer`, `notice`, `error`, `pong`; a resize reaches the
 page as a fresh redraw. Every message is bounded and validated; the full list is at the top of
 `src/bridge/protocol.zig`.
