@@ -33,7 +33,7 @@ class HeaderTest(layout_test.WorkspaceFixture):
         ports.focus()
         ports.press('ArrowRight')
         self.page.wait_for_function("document.getElementById('ports').scrollLeft > 0")
-        expect(self.loc('#more')).to_have_text('Terminal tools')
+        expect(self.loc('#more')).to_have_text('Tools')
         expect(self.loc('#tab-menu')).to_have_text('Manage pane')
         for selector in ['#crumb-session', '#more', '#tab-menu', '#tabs [aria-current=true]']:
             box = self.loc(selector).bounding_box()

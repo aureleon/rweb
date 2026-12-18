@@ -26,4 +26,4 @@ owner's machines, tailnet, accounts or private repositories goes here (AGENTS.md
 
 ## Handoff
 
-The local bridge-first stack is being replayed in two phases. This browser commit covers “Keep the phone Host alias field visible”. The source snapshot for the finished stack is `791a899`.
+The local bridge-first stack is being replayed in two phases. This browser commit covers “Compact the terminal Tools button”. The source snapshot for the finished stack is `791a899`.

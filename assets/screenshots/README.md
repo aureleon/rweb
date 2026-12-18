@@ -16,7 +16,7 @@ These images show the current browser UI. The README, user guide, and release ar
 | [edit-list.png](edit-list.png) | Inline rename and close actions on session and pane rows |
 | [phone-hosts.png](phone-hosts.png) | Host picker on a phone with the current machine selected and an offline machine identified |
 | [phone-switcher.png](phone-switcher.png) | Phone tab overview with a workspace icon and single-line split captions |
-| [menu.png](menu.png) | The Terminal tools menu |
+| [menu.png](menu.png) | The Tools menu |
 | [settings.png](settings.png) | Workspace settings |
 
 To refresh all images from the repository root, use Python 3.11 or later with Playwright and Chromium:

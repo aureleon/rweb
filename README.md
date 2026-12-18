@@ -11,7 +11,7 @@ away from your Rex machines.** Open your Rex sessions in a phone, tablet or lapt
 waiting prompt, run a quick command, and go. Not affiliated with Superlogical.
 
 Use the session list to see which panes are joined, or choose **Needs attention** to open a waiting prompt.
-Drag a terminal tab onto a pane edge to make a split. **Terminal tools → Find in this pane** searches retained output without typing into the shell.
+Drag a terminal tab onto a pane edge to make a split. **Tools → Find in this pane** searches retained output without typing into the shell.
 
 <p align="center">
   <img src="assets/screenshots/desktop.png" alt="Editor and Build after dragging the Build tab to the right edge of Editor" width="650">
@@ -19,7 +19,7 @@ Drag a terminal tab onto a pane edge to make a split. **Terminal tools → Find 
   <img src="assets/screenshots/phone.png" alt="Terminal with the phone touch controls" width="200">
 </p>
 
-[Workspace](assets/screenshots/workspace.png) · [Host picker on phone](assets/screenshots/phone-hosts.png) · [Phone session list](assets/screenshots/phone-list.png) · [Edit a session](assets/screenshots/edit-list.png) · [Tab switcher](assets/screenshots/phone-switcher.png) · [Tablet](assets/screenshots/tablet.png) · [Split preview](assets/screenshots/split-preview.png) · [Needs attention](assets/screenshots/attention.png) · [Light theme](assets/screenshots/desktop-light.png) · [Terminal tools](assets/screenshots/menu.png) · [Settings](assets/screenshots/settings.png).
+[Workspace](assets/screenshots/workspace.png) · [Host picker on phone](assets/screenshots/phone-hosts.png) · [Phone session list](assets/screenshots/phone-list.png) · [Edit a session](assets/screenshots/edit-list.png) · [Tab switcher](assets/screenshots/phone-switcher.png) · [Tablet](assets/screenshots/tablet.png) · [Split preview](assets/screenshots/split-preview.png) · [Needs attention](assets/screenshots/attention.png) · [Light theme](assets/screenshots/desktop-light.png) · [Tools](assets/screenshots/menu.png) · [Settings](assets/screenshots/settings.png).
 
 ## What it does
 

@@ -453,7 +453,7 @@ function clipboardShortcut(e) {
 }
 // Keep Tab and Escape available to terminal programs. F6 changes focus on release
 // so holding it cannot cycle focus or send an unmatched key event to Rex.
-const workspaceHint = 'Press F6 to move focus between the terminal and Terminal tools.';
+const workspaceHint = 'Press F6 to move focus between the terminal and the Tools menu.';
 term.textarea.setAttribute('aria-description', workspaceHint);
 const rendererHint = $('term').querySelector('[id^="wterm-input-help-"]');
 if (rendererHint) rendererHint.textContent = workspaceHint;
@@ -2925,7 +2925,7 @@ applyView(true);
 function renderUpdate() {
   const more = $('more');
   more.classList.toggle('has-update', !!state.update);
-  if (state.update) more.setAttribute('aria-label', `Terminal tools (rweb ${state.update} is available)`);
+  if (state.update) more.setAttribute('aria-label', `Tools (rweb ${state.update} is available)`);
   else more.removeAttribute('aria-label');
 }
 $('more').onclick = () => openPop($('more'), isPhone() ? phoneMore : buildMore);
