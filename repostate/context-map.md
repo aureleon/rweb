@@ -26,4 +26,4 @@ owner's machines, tailnet, accounts or private repositories goes here (AGENTS.md
 
 ## Handoff
 
-The local bridge-first stack is being replayed in two phases. This browser commit covers “Simplify the phone header and host picker”. The source snapshot for the finished stack is `791a899`.
+The local bridge-first stack is being replayed in two phases. This browser commit covers “Move phone tabs into the session list”. The source snapshot for the finished stack is `791a899`.
