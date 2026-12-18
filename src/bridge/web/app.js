@@ -38,6 +38,7 @@ const state = {
   wheelSpeed: typeof savedWheelSpeed === 'string' && Object.hasOwn(WHEEL_SPEEDS, savedWheelSpeed) ? savedWheelSpeed : 'slow',
   exited: null, tried: false,             // tried: the remembered terminal has been looked for
   restore: null,                          // {attempt, timer}: `current` is being restored (see `openRetry`)
+  paneStates: new Map(),
   alerts: new Map(),                      // alertKey(session, block) -> {session, block, kind, detail, title, body, at}
   alertLastFire: new Map(),               // alertKey(session, block) -> {kind, at} for client cooldown
   attentionOnly: false, attentionSnapshot: false, attentionPending: true, attentionPartial: false,
@@ -707,7 +708,7 @@ function clearAlert(session, block, resolved = false) {
 
 function clearAllAlerts() {
   state.attentionSnapshot = false; state.attentionPending = true; state.attentionPartial = false;
-  state.alerts.clear();
+  state.alerts.clear(); state.paneStates.clear();
   scheduleAlertRender();
 }
 
@@ -716,6 +717,7 @@ function knownInTree(session, block) {
 }
 
 function pruneAlerts() {
+  for (const [key, p] of state.paneStates) if (!knownInTree(p.session, p.block)) state.paneStates.delete(key);
   if (!state.alerts.size) return;
   let changed = false;
   for (const [key, a] of state.alerts) {
@@ -750,6 +752,13 @@ function storeAlert(m, summary) {
 function reconcileAttention(m) {
   if (!Array.isArray(m.items)) return;
   state.attentionSnapshot = true; state.attentionPending = m.pending === true; state.attentionPartial = m.truncated === true;
+  state.paneStates.clear();
+  for (const p of Array.isArray(m.statuses) ? m.statuses : []) {
+    if (!p || !p.session || !p.block) continue;
+    if (!['blocked', 'error', 'working', 'done', 'passed', 'failed'].includes(p.state)) continue;
+    if (['passed', 'failed'].includes(p.state) && (!Number.isSafeInteger(p.exit_code) || (p.state === 'passed') !== (p.exit_code === 0))) continue;
+    state.paneStates.set(K.alertKey(p.session, p.block), p);
+  }
   for (const [key, a] of state.alerts) if (actionable(a)) state.alerts.delete(key);
   for (const a of m.items) {
     if (!actionable(a) || !a.session || !a.block) continue;
@@ -823,9 +832,10 @@ function renderStatus() {
   const rail = $('list-health'); rail.hidden = available() || !state.haveTree && !waiting;
   rail.textContent = rail.hidden ? '' : label + ' · changes not sent';
   updateControls();
-  if (state.uiWritable !== canManage()) {
-    state.uiWritable = canManage();
-    if (!state.uiWritable) {
+  if (state.uiWritable !== canManage() || state.uiAvailable !== available()) {
+    const lostWrite = state.uiWritable && !canManage();
+    state.uiWritable = canManage(); state.uiAvailable = available();
+    if (lostWrite) {
       closePop();
       for (const id of ['dlg', 'mldlg', 'pastedlg']) if ($(id).open) $(id).close();
       forgetPaste(); state.pendingSize = null; state.pendingNew = null;
@@ -1189,20 +1199,10 @@ function renderCrumb() {
     const n = info.s.blocks.length, i = info.s.blocks.findIndex(b => b.id === state.current.block) + 1;
     $('crumb-count').textContent = n > 1 ? ` ${i}/${n}` : '';
     function makeTab(b, w) {
-      const a = state.alerts.get(K.alertKey(info.s.id, b.id));
-      const t = el('button', '', '');
-      if (a) {
-        t.classList.add('needs-input');
-        const dot = el('span', 'sdot ' + (a.kind === 'error' ? 'error' : 'blocked'));
-        dot.setAttribute('aria-hidden', 'true');
-        t.append(dot);
-        t.title = a.body;
-      }
-      t.append(document.createTextNode(b.label));
+      const t = paneChip(info.s, b);
       t.dataset.win = w?.id || b.window || '';
       t.dataset.block = b.id;
       if (!state.observe && !t.title) t.title = 'Drag along the tabs to reorder, or onto a terminal edge to split';
-      if (b.id === state.current.block) t.setAttribute('aria-current', 'true');
       t.onclick = () => { if (suppressTabClick) return; openBlock(info.s.id, b.id); };
       return t;
     }
@@ -1275,6 +1275,52 @@ function searchPath(q, entries, w, b) {
 function splitTag() {
   const tag = el('span', 'split-tag'); tag.setAttribute('aria-hidden', 'true'); return tag;
 }
+function paneSignal(sid, bid) {
+  if (!available()) return null;
+  const key = K.alertKey(sid, bid), p = state.paneStates.get(key), a = state.alerts.get(key);
+  if (p) return p;
+  return a ? {state: a.kind} : null;
+}
+const signalNames = {blocked: 'Needs input', error: 'Failed', failed: 'Failed', passed: 'Passed', done: 'Done', working: 'Working', bell: 'Terminal bell', notify: 'Notification'};
+function markPane(button, sid, bid) {
+  const signal = paneSignal(sid, bid);
+  if (!signal) { button.removeAttribute('aria-description'); button.removeAttribute('title'); button.classList.remove('needs-input'); return; }
+  const a = state.alerts.get(K.alertKey(sid, bid));
+  const label = [signalNames[signal.state], ['passed', 'failed'].includes(signal.state) ? 'pane process exited ' + signal.exit_code : '', a?.body].filter(Boolean).join(' · ');
+  const dot = el('span', 'sdot ' + signal.state); dot.setAttribute('aria-hidden', 'true'); button.prepend(dot);
+  button.setAttribute('aria-description', label); button.title = label;
+  button.classList.toggle('needs-input', signal.state === 'error' || signal.state === 'blocked');
+}
+function statusSummary(sid, blocks) {
+  const counts = new Map();
+  for (const b of blocks) {
+    const st = paneSignal(sid, b.id)?.state;
+    const kind = st === 'error' ? 'failed' : st;
+    if (['failed', 'blocked', 'working', 'passed', 'done'].includes(kind)) counts.set(kind, 1 + (counts.get(kind) || 0));
+  }
+  if (!counts.size) return null;
+  const summary = el('span', 'status-summary');
+  const reported = [...counts.values()].reduce((a, b) => a + b, 0);
+  if (reported < blocks.length) counts.set('unknown', blocks.length - reported);
+  for (const k of ['failed', 'blocked', 'working', 'passed', 'done', 'unknown']) {
+    const n = counts.get(k); if (!n) continue;
+    const part = el('span', 'status-part');
+    if (k !== 'unknown') {
+      const dot = el('span', 'sdot ' + k); dot.setAttribute('aria-hidden', 'true'); part.append(dot);
+    }
+    const label = k === 'blocked' ? (n === 1 ? 'needs input' : 'need input') : k === 'unknown' ? 'idle or unknown' : k;
+    if (summary.childNodes.length) summary.append(' · ');
+    part.append(n + ' ' + label); summary.append(part);
+  }
+  return summary;
+}
+function paneChip(s, b) {
+  const btn = el('button', 'pane-tab'); btn.type = 'button';
+  markPane(btn, s.id, b.id);
+  btn.append(el('span', 'tab-label', b.label));
+  if (state.current?.session === s.id && state.current.block === b.id) btn.setAttribute('aria-current', 'true');
+  return btn;
+}
 function paneGesture(button, open) {
   let typing = false;
   button.onpointerdown = () => { typing = !!term.textarea && document.activeElement === term.textarea; };
@@ -1289,13 +1335,12 @@ function renderTree() { renderSessionTree(); renderAttention(); }
 function renderAttention() {
   const list = $('attention-list'), toggle = $('attention-toggle');
   const pending = [...state.alerts.values()].filter(actionable);
-  const counts = new Map();
-  for (const a of pending) counts.set(a.session, (counts.get(a.session) || 0) + 1);
   for (const fold of $('tree').querySelectorAll('[data-fold][aria-expanded="false"]')) {
-    const n = counts.get(fold.dataset.fold);
-    if (n) {
-      const badge = el('span', 'waiting-count', String(n)); badge.title = n + ' needing attention';
-      fold.after(badge); fold.setAttribute('aria-description', badge.title);
+    const s = state.tree.find(s => s.id === fold.dataset.fold);
+    const summary = s && statusSummary(s.id, s.blocks);
+    if (summary) {
+      summary.classList.add('session-status');
+      fold.parentNode.after(summary); fold.setAttribute('aria-description', summary.textContent);
     }
   }
   toggle.classList.toggle('has-waiting', pending.length > 0);
@@ -1341,45 +1386,45 @@ function renderSessionTree() {
     fold.setAttribute('aria-expanded', String(expanded)); fold.onclick = () => toggleSession(s.id);
     name.append(fold, rowMenu('Session actions for ' + s.label, pop => sessionMenu(pop, s)));
     box.append(name);
+    function terminalActions(pop, b) {
+      item(pop, 'Rename terminal…', async () => {
+        closePop(); const l = await ask({title: 'Rename terminal', label: 'Name', value: b.label, ok: 'Rename'});
+        if (l) send({t: 'rename_block', session: s.id, block: b.id, label: l});
+      }).disabled = !canManage();
+      const close = item(pop, 'Close terminal…', async () => {
+        closePop();
+        if (await confirmAction({title: 'Close terminal?', message: `The program running in "${b.label}" will end.`, ok: 'Close terminal'}))
+          send({t: 'close_block', session: s.id, block: b.id});
+      });
+      close.disabled = !canManage(); close.classList.add('danger');
+    }
     function blockRow(b, path) {
       const cur = state.current && state.current.block === b.id;
       const a = state.alerts.get(K.alertKey(s.id, b.id));
       const row = el('div', 'block' + (cur ? ' current' : '') + (a ? ' needs-input' : ''));
       const open = el('button', 'label', '');
-      if (a) {
-        const dot = el('span', 'sdot ' + (a.kind === 'error' ? 'error' : 'blocked'));
-        dot.setAttribute('aria-hidden', 'true');
-        open.append(dot);
-      }
-      open.append(document.createTextNode(b.label + (b.owner ? ' •' : '')));
-      if (path) open.append(el('span', 'dim', ' · ' + path));
+      markPane(open, s.id, b.id);
+      const label = el('span', 'tab-label', b.label + (b.owner ? ' •' : ''));
+      if (path) label.append(el('span', 'dim', ' · ' + path));
+      open.append(label);
       if (cur) open.setAttribute('aria-current', 'true');
-      open.title = a ? a.body : (b.owner ? `A desktop or another client is using this terminal's size` : '');
+      if (b.owner) open.title = [open.title, 'Size controlled by another client'].filter(Boolean).join(' · ');
       paneGesture(open, () => openBlock(s.id, b.id));
       row.append(open);
-      row.append(rowMenu('Terminal actions for ' + b.label, pop => {
-        item(pop, 'Rename terminal…', async () => {
-          closePop(); const l = await ask({title: 'Rename terminal', label: 'Name', value: b.label, ok: 'Rename'});
-          if (l) send({t: 'rename_block', session: s.id, block: b.id, label: l});
-        }).disabled = !canManage();
-        const close = item(pop, 'Close terminal…', async () => {
-          closePop();
-          if (await confirmAction({title: 'Close terminal?', message: `The program running in "${b.label}" will end.`, ok: 'Close terminal'}))
-            send({t: 'close_block', session: s.id, block: b.id});
-        });
-        close.disabled = !canManage(); close.classList.add('danger');
-      }));
+      row.append(rowMenu('Terminal actions for ' + b.label, pop => terminalActions(pop, b)));
       return row;
     }
     for (const {w, blocks, hits} of expanded ? entries : []) {
-      let parent = box;
-      if (blocks.length > 1) {
-        parent = el('div', 'pane-group'); parent.setAttribute('role', 'group');
-        parent.setAttribute('aria-label', 'Joined panes: ' + (w.label || blocks.map(b => b.label).join(', ')));
-        const label = el('div', 'group-name'); label.append(splitTag(), w.label || '');
-        parent.append(label); box.append(parent);
+      if (blocks.length === 1) {
+        for (const b of hits) box.append(blockRow(b, searchPath(q, entries, w, b)));
+        continue;
       }
-      for (const b of hits) parent.append(blockRow(b, parent === box && searchPath(q, entries, w, b)));
+      const group = el('div', 'pane-group'); group.setAttribute('role', 'group');
+      const name = w.label || blocks.map(b => b.label).join(', ');
+      group.setAttribute('aria-label', 'Joined panes: ' + name);
+      for (const b of hits) group.append(blockRow(b, searchPath(q, entries, w, b)));
+      const rail = el('span', 'pane-link'); rail.setAttribute('aria-hidden', 'true');
+      rail.append(splitTag()); group.append(rail); box.append(group);
     }
     root.append(box);
   }
@@ -1419,13 +1464,10 @@ function renderPhoneTree(root) {
           const text = el('span', 'ptext'); text.append(el('span', 'pname', w.label || names));
           if (w.label) text.append(el('span', 'psub', names));
           toggle.append(splitTag(), text);
-          const alerts = blocks.map(b => state.alerts.get(K.alertKey(s.id, b.id))).filter(Boolean);
-          if (alerts.length) {
-            const dot = el('span', 'sdot ' + (alerts.some(a => a.kind === 'error') ? 'error' : 'blocked'));
-            dot.setAttribute('aria-hidden', 'true'); toggle.append(dot);
-          }
+          const summary = statusSummary(s.id, blocks);
+          if (summary) { text.append(summary); toggle.setAttribute('aria-description', summary.textContent); }
           toggle.append(el('span', 'pchev', '›'));
-          toggle.setAttribute('aria-label', 'Joined panes: ' + names + (alerts.length ? `, ${alerts.length} alerts` : ''));
+          toggle.setAttribute('aria-label', 'Joined panes: ' + names);
           toggle.setAttribute('aria-expanded', String(expandedPhoneGroups.has(key)));
           parent = el('div', 'group-panes'); parent.hidden = !expandedPhoneGroups.has(key);
           toggle.onclick = () => {
@@ -1442,8 +1484,8 @@ function renderPhoneTree(root) {
           const path = searchPath(q, entries, w, b);
           if (path) text.append(el('span', 'psub', path));
           row.append(tile, text);
-          if (a) { const dot = el('span', 'sdot ' + (a.kind === 'error' ? 'error' : 'blocked')); dot.setAttribute('aria-hidden', 'true'); row.append(dot); row.title = a.body; }
-          row.append(el('span', 'pchev', '›'));
+          markPane(row, s.id, b.id);
+          const chevron = el('span', 'pchev', '›'); chevron.setAttribute('aria-hidden', 'true'); row.append(chevron);
           if (state.current?.session === s.id && state.current.block === b.id) row.setAttribute('aria-current', 'true');
           paneGesture(row, () => openBlock(s.id, b.id)); parent.append(row);
         }
@@ -1533,17 +1575,21 @@ function blockLabel(s, id) { const b = s.blocks.find(x => x.id === id); return b
 function renderPhoneChrome() {
   const ct = isPhone() ? currentTab() : null;
   $('pill').hidden = !ct || $('pane').hidden;
-  if (!ct || !ct.tab) { $('ph-tab').textContent = ''; $('ph-ses').textContent = ''; $('ph-tile').textContent = ''; return; }
+  if (!ct || !ct.tab) { $('ph-tab').textContent = ''; $('ph-ses').textContent = ''; $('ph-tile').textContent = ''; $('ph-title').removeAttribute('aria-description'); return; }
   const {info, tab} = ct;
   $('ph-tile').textContent = K.tileLetter(info.b.label);
   $('ph-tile').classList.toggle('stack', tab.blocks.length > 1);
   $('ph-tab').textContent = info.b.label;
+  markPane($('ph-tab'), info.s.id, info.b.id);
+  const desc = $('ph-tab').getAttribute('aria-description');
+  if (desc) $('ph-title').setAttribute('aria-description', desc); else $('ph-title').removeAttribute('aria-description');
   $('ph-ses').textContent = tab.label === info.b.label ? info.s.label : `${info.s.label} · ${tab.label}`;
   const marks = $('pill-marks'); marks.replaceChildren();
   marks.hidden = tab.blocks.length < 2;
   tab.blocks.forEach((id, i) => {
-    const label = blockLabel(info.s, id), a = state.alerts.get(K.alertKey(info.s.id, id));
-    const m = el('button', 'mark' + (a ? ' needs-input ' + (a.kind === 'error' ? 'error' : 'blocked') : ''), K.tileLetter(label));
+    const label = blockLabel(info.s, id);
+    const m = el('button', 'mark', K.tileLetter(label));
+    markPane(m, info.s.id, id);
     m.type = 'button';
     m.setAttribute('aria-label', `Pane ${i + 1} of ${tab.blocks.length}: ${label}`);
     if (id === info.b.id) m.setAttribute('aria-current', 'true');
@@ -2306,7 +2352,7 @@ $('tabs').addEventListener('pointerdown', e => {
     if (K.windowOf(sw.info.s, source)?.id !== draggedWin) return null;
     const under = document.elementFromPoint(ev.clientX, ev.clientY);
     if (!under) return null;
-    const over = under.closest('#tabs button') || under.closest('.split-tabs')?.querySelector('button');
+    const over = under.closest('#tabs button') || under.closest('#tabs .split-tabs')?.querySelector('button');
     if (over) {
       const r = over.getBoundingClientRect(), after = ev.clientX > r.left + r.width / 2;
       const tab = K.tabReorderTarget(sw.info.s.windows.map(w => w.id), draggedWin, over.dataset.win, after);
@@ -2729,6 +2775,13 @@ function buildSettings(root) {
   button(sz, '−', () => setFontSize(state.fontSize - 1)).setAttribute('aria-label', 'Smaller text');
   const size = el('output', '', state.fontSize + ' px'); size.id = 'font-now'; sz.append(size);
   button(sz, '+', () => setFontSize(state.fontSize + 1)).setAttribute('aria-label', 'Larger text'); display.append(sz);
+
+  const legend = el('details', 'status-key'); legend.append(el('summary', '', 'Pane status key'));
+  for (const [kind, label] of [['working', 'Working'], ['blocked', 'Needs input'], ['error', 'Failed'], ['done', 'Done or passed']]) {
+    const sample = el('span'), dot = el('span', 'sdot ' + kind); dot.setAttribute('aria-hidden', 'true');
+    sample.append(dot, label); legend.append(sample);
+  }
+  display.append(legend);
 
   const alerts = section('Notifications');
   toggle(alerts, 'Alert sound', () => state.alertSound, () => {

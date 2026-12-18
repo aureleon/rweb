@@ -298,10 +298,7 @@ The focused pane uses the main WebSocket. With wterm and enough space, tablet an
 
 The browser keeps its last terminal in `sessionStorage` for each tab. Device preferences, including the host alias, use `localStorage`. The alias is a display label, not an address or access rule. **Find in this pane** searches pages of retained renderer rows locally. It sends neither a command to the shell nor a history request to Rex.
 
-The hub reads program status for known panes and sends `attention` snapshots independently of
-live `alert` events. A snapshot can report incomplete coverage or pending reads. The browser
-restores the current blocked and error indicators when it reconnects and reserves notifications
-for live events.
+The hub reads program status for known panes and sends `attention` snapshots independently of live `alert` events. A snapshot can report incomplete coverage or pending reads. Reconnecting updates the sidebar and title without replaying notification sounds. The snapshot carries confirmed per-pane `statuses` separately from the blocked/error `items` used for **Needs attention**. Working and done states do not trigger attention toasts. An observed exit of the terminal child can supply a numeric outcome; commands typed inside an interactive shell do not each generate that event.
 
 ## Input, from the browser to Rex
 
