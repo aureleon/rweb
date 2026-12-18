@@ -1077,7 +1077,25 @@ button.prow:active:not(:disabled) { background: var(--control-active); }
 }
 :root[data-view="phone"] #menu .back-icon { display: block; }
 :root[data-view="phone"] #menu .sidebar-icon { display: none; }
-:root[data-view="phone"] #more { min-height: 44px; border-color: var(--hairline); }
+/* Inset the visible control within the full touch target. */
+:root[data-view="phone"] #more {
+  --tools-inset: 7px;
+  min-height: 44px; border: 0; background: transparent; isolation: isolate;
+}
+:root[data-view="phone"] #more::before {
+  content: ""; box-sizing: border-box; position: absolute; inset: var(--tools-inset) 0; z-index: -1;
+  border: 1px solid var(--hairline); border-radius: inherit; pointer-events: none;
+}
+@media (hover: hover) {
+  :root[data-view="phone"] #more:hover:not(:disabled, [aria-expanded="true"])::before {
+    background: var(--control-hover); border-color: var(--line);
+  }
+}
+:root[data-view="phone"] #more[aria-expanded="true"]::before { background: var(--selected); }
+:root[data-view="phone"] #more:active:not(:disabled)::before { background: var(--control-active); }
+:root[data-view="phone"] #more:focus-visible { outline: none; }
+:root[data-view="phone"] #more:focus-visible::before { outline: 2px solid var(--accent); outline-offset: 1px; }
+:root[data-view="phone"] #more.has-update::after { top: calc(var(--tools-inset) + 5px); }
 :root[data-view="phone"] #ph-title {
   display: flex; align-items: center; flex: 1; min-width: 0;
   min-height: 44px;
