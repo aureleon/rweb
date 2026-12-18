@@ -422,6 +422,7 @@ Use a unique name for each configured host (up to 16 additional hosts). For a sa
   The list uses the same two-pane icon as the tab strip. Panes that share a tiled window appear together.
   On a narrow desktop window, use the sidebar button to open the list. Use **All tabs** when the tab strip overflows.
   If a joined window shows only one pane, use the split options in the tab strip to see why.
+  Reloading a browser tab restores that tab's terminal, independently of other tabs on the same host.
 - **Drag a tab into a split.** Open Editor. Drag the Build tab onto the right edge of Editor until **Split right** appears. Release to move Build beside Editor. The two tabs now share a two-pane icon and an outline. The highlight shows which pane receives input.
   The split preview marks the target. The other three edges also accept drops. Drag along the tab strip to reorder whole Rex windows. The marker appears at the destination window's boundary. Press Escape to cancel.
   A drop moves an existing terminal within its session. It does not start a shell. Use the wterm renderer and Auto layout for live splits.

@@ -16,7 +16,7 @@ let dbgOn = false;
 
 const state = {
   ws: null, retry: 500, observe: false, locked: false, rexUp: false,
-  haveTree: false, uiWritable: null,
+  haveTree: false, firstCreate: null, uiWritable: null,
   update: null,                           // a newer rweb the bridge found (keys.js `updateVersion`), or null
   version: null,                          // this rweb's version, from the mode frame (keys.js `pageVersion`), or null
   viewGen: 0,                             // raised each time the page shows another terminal, or none (keys.js `holdView`)
@@ -775,7 +775,7 @@ function notRweb(ws) {
 function connect() {
   stopRetry();
   const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${location.pathname.replace(/[^/]*$/, '')}ws${location.search}`);
-  state.ws = ws; ws.binaryType = 'arraybuffer'; state.rexUp = false; state.haveTree = false;
+  state.ws = ws; ws.binaryType = 'arraybuffer'; state.firstCreate = null; state.rexUp = false; state.haveTree = false;
   // A new connection invalidates anything that was waiting on the previous one (paste, dialogs,
   // copy/clip replies, pending terminal creation, alerts, downloads and unstarted uploads).
   // An upload PUT already in flight (`xf.xhr`) stays running so the bridge can finish saving it.
@@ -857,6 +857,12 @@ function handleMessage(m) {
       }
       break;
     }
+    case 'session_created': {
+      const first = state.firstCreate === state.viewGen && !state.current;
+      state.firstCreate = null;
+      if (first && typeof m.session === 'string' && typeof m.block === 'string') openBlock(m.session, m.block);
+      break;
+    }
     case 'opened':
       // Another terminal's (the bridge had not switched yet, or has left this one): not drawn here, and
       // nothing is typed until this terminal's own `opened` arrives.
@@ -936,7 +942,7 @@ function onError(m) {
       if (m.code === 'stale' || m.code === 'reload') { if ($('xferdlg').open) $('xferdlg').close(); break; }
       xfNote(`Cannot download: ${msg}`); notice(`Cannot download: ${msg}`); return;
     case 'ul': ulRefused(m.code === 'stale' ? 'the terminal on screen changed' : msg, m.rate === true); return;
-    case 'new_terminal': case 'manage': state.pendingNew = null; break;
+    case 'new_terminal': case 'new_session': case 'manage': state.firstCreate = null; state.pendingNew = null; break;
     case 'fit': lastFit = ''; break;                 // the next layout may ask again
     case 'info': return;                             // a background poll: the next one tries again
     case 'paste': forgetPaste(); break;
@@ -982,7 +988,15 @@ function retryOpen(r) {
 function retryOpenNow() { const r = state.restore; if (r && r.timer) { clearTimeout(r.timer); r.timer = 0; retryOpen(r); } }
 function sameTerm(a, b) { return K.sameTerm(a, b); }
 // The terminal this device reopens on load is forgotten when it is `t`.
-function forgetLast(t) { if (t && sameTerm(LS.get('last', null), t)) LS.set('last', null); }
+function tabLast() {
+  try { const v = sessionStorage.getItem('rweb.last'); if (v !== null) return JSON.parse(v); } catch {}
+  return LS.get('last', null);
+}
+function setTabLast(t) { try { sessionStorage.setItem('rweb.last', JSON.stringify(t)); } catch {} }
+function forgetLast(t) {
+  if (t && sameTerm(tabLast(), t)) setTabLast(null);
+  if (t && sameTerm(LS.get('last', null), t)) LS.set('last', null);
+}
 
 function showEmpty(text) { forgetLast(state.current); clearView(text); }
 function clearView(text) {
@@ -1642,7 +1656,7 @@ function openBlock(session, block, restoring, fromAlert) {
   lastFit = '';
   if (restoring) startRestore(); else stopRestore();
   state.pendingNew = null;
-  state.current = {session, block}; state.opened = false; state.openedFromAlert = !!fromAlert; state.exited = null; state.viewGen++; LS.set('last', state.current);
+  state.current = {session, block}; state.opened = false; state.openedFromAlert = !!fromAlert; state.exited = null; state.viewGen++; setTabLast(state.current); LS.set('last', state.current);
   const existingAlert = state.alerts.get(K.alertKey(session, block));
   if (existingAlert && (existingAlert.kind === 'bell' || existingAlert.kind === 'notify')) state.alerts.delete(K.alertKey(session, block));
   forgetPaste(); copyPendingView = null;
@@ -1660,7 +1674,7 @@ function openBlock(session, block, restoring, fromAlert) {
 function maybeRestore() {
   if (state.tried || !available()) return;
   state.tried = true;
-  const last = LS.get('last', null);
+  const last = tabLast();
   if (!last || state.current) return;
   const exists = state.tree.some(s => s.id === last.session && s.blocks.some(b => b.id === last.block));
   if (exists) openBlock(last.session, last.block, true);
@@ -2277,8 +2291,11 @@ $('scrim').onclick = () => setList(false);
 $('empty-create').onclick = () => $('new-session').click();
 $('new-session').onclick = async () => {
   if (!canManage()) return notice(whyNot());
+  const first = !state.tree.length && !state.current ? state.viewGen : null;
   const l = await ask({title: 'New session', label: 'Name (optional)', value: '', ok: 'Create', optional: true});
-  if (l !== null) send({t: 'new_session', ...(l ? {label: l} : {})});
+  if (l !== null && send({t: 'new_session', ...(l ? {label: l} : {})})) {
+    state.firstCreate = first;
+  }
 };
 
 // ---- popovers: the ... menu and the terminal switcher ----
