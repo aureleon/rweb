@@ -39,6 +39,13 @@ local user running Rex. Optional host folders grant the same browser access to t
   `rweb ssh` on Windows (loopback TCP port) are intended for single-user machines only; on shared
   Linux hosts, use unix sockets (`rweb tailscale` or `rweb ssh`).
 
+On Linux and macOS, `--enable-host-management` grants authenticated, writable browsers the ability
+to add or change SSH endpoints using the bridge account's existing SSH access and to rename or
+remove remote hosts, including those supplied with `--rex-host`. A command-line local socket
+keeps its configured endpoint when renamed. rweb checks permissions on the bridge and uses strict
+OpenSSH host-key verification. Host management is off by default. The private
+`<config>/managed-hosts.json` file records browser changes.
+
 ## Release Verification
 
 Release `SHA256SUMS` files from `0.3.0` onward are signed with OpenSSH (`ssh-keygen -Y sign`,

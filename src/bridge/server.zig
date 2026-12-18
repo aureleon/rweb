@@ -1171,8 +1171,10 @@ pub const Server = struct {
         defer entry.deinit(s.gpa);
 
         const max = s.hub.cfg.transfer.max_bytes;
-        // Redeem the ticket on the control's own endpoint, not on the bridge's local Rex.
-        var st = rex.transfer.Stream.openWith(s.gpa, s.io, entry.socket_path, entry.connector, entry.ticket, rex.ws.handshake_timeout_ms) catch |e| {
+        // Hold the issuing host through redemption and the lifetime of the download.
+        var issuer = s.hub.acquireHost(entry.host) orelse return refuseXfer(req, .not_found, "host unavailable\n");
+        defer issuer.release();
+        var st = rex.transfer.Stream.openWith(s.gpa, s.io, issuer.ctl.opts.socket_path, issuer.ctl.opts.connector, entry.ticket, rex.ws.handshake_timeout_ms) catch |e| {
             log.info("download: Rex refused the stream: {t}", .{e});
             return refuseXfer(req, .bad_gateway, "Rex did not give the file\n");
         };

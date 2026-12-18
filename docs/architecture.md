@@ -14,7 +14,21 @@ login) and `rweb ssh` (a unix socket only the same user can connect to on Linux 
 exclusively bound loopback TCP port on Windows, plus a token). Each makes the files it needs
 and prints the one step left; `layout.zig` holds their defaults.
 
-With `--rex-host` the owner can add other Rex endpoints. Each host has its own control connection and terminal streams. The server qualifies session IDs by host in a multi-host tree; it strips the prefix only after selecting the correct Rex connection. Browser messages never supply endpoint URLs. Remote downloads use the issuing server's connector. The bridge's upload directory is not a remote filesystem. See [several machines](user-guide.md#8-several-machines) for supported transports and saved-host selection.
+With `--rex-host` the owner can add other Rex endpoints. Each host has its own control
+connection and terminal streams. Session IDs carry a host prefix when the bridge has startup
+remotes or host management is enabled. The server resolves the host before stripping the prefix.
+
+On Linux and macOS, `--enable-host-management` lets authenticated, writable browsers
+add SSH endpoints and edit or remove any remote host. The bridge supplies the existing endpoint
+to the browser on request. It validates new endpoints with the same parser used at startup and
+atomically records browser changes in a private configuration file. A command-line entry's
+fingerprint identifies its rename or removal across restarts. A name change keeps the existing
+connector and routing ID. An endpoint change retires the old route and assigns a fresh routing ID
+to the replacement. Retiring a route closes its browser views and any SSH forwarding, and revokes
+unused download links. The bridge returns a `host_result` and updates the session tree.
+
+Remote downloads use the issuing server's connector, and uploads go to the bridge's local
+upload directory. See [several machines](user-guide.md#8-several-machines) for setup.
 
 Apart from configured host connections, the bridge makes the update check (`update.zig`): once a day, starting 10 minutes after it
 starts, it asks GitHub's API for rweb's latest release (HTTPS, a fixed address, no redirects followed, 10 s, at most

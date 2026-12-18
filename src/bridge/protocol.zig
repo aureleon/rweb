@@ -22,6 +22,9 @@
 //!   redraw / more_history         a fresh redraw, the latter with all the scrollback
 //!   text                          the screen and scrollback as plain text (reply: `text`)
 //!   observe {on}                  this browser's read-only switch
+//!   host_add {name, endpoint} / host_remove {host}
+//!   host_info {host} / host_edit {host, name, endpoint?}
+//!                                 manage a remote host when enabled (reply: `host_result`)
 //!   new_session {label?} / new_terminal {session} / rename_session {session, label}
 //!   rename_block {session, block, label} / close_block {session, block} / destroy_session {session}
 //!   peek {session, block}         the last lines of any terminal, for the switcher's thumbnails
@@ -59,7 +62,7 @@
 //!                                 tree or alerts are sent to it
 //!   ping
 //!   dbg                           keyboard diagnostics (`?dbg=1`), logged only with --debug-input
-//! Server to client: see `hub.zig` (`tree`, `opened`, `theme`, `exited`, `closed`, `mode`, `rex`,
+//! Server to client: see `hub.zig` (`tree`, `opened`, `theme`, `exited`, `closed`, `mode`, `rex`, `host_result`,
 //! `info`, `alert`, `attention`, `session_created`, `text`, `clip`, `ls`, `xfer`, `notice`, `error`, `pong`).
 //! `attention.items` names panes with outstanding blocked/error records. Its separate
 //! `statuses` array names confirmed indicators, including working, done, and observed
@@ -87,6 +90,12 @@ pub const Target = struct { session: []const u8, block: []const u8 };
 /// A `new_session` message: a label for the new session, and the host (`--rex-host`) to make it
 /// on; no host is the bridge's own.
 pub const NewSession = struct { label: ?[]const u8 = null, host: ?[]const u8 = null };
+
+pub const HostEdit = struct {
+    host: []const u8,
+    name: []const u8,
+    endpoint: ?[]const u8 = null,
+};
 
 pub const Msg = union(enum) {
     tree,
@@ -116,6 +125,10 @@ pub const Msg = union(enum) {
     observe: bool,
     /// A new session, on the local host unless `host` names another one (`--rex-host`).
     new_session: ?NewSession,
+    host_add: struct { name: []const u8, endpoint: []const u8 },
+    host_remove: []const u8,
+    host_info: []const u8,
+    host_edit: HostEdit,
     new_terminal: []const u8,
     rename_session: struct { session: []const u8, label: []const u8 },
     rename_block: struct { session: []const u8, block: []const u8, label: []const u8 },
@@ -207,6 +220,14 @@ pub fn parse(arena: Allocator, text: []const u8) ParseError!Msg {
             .label = if (o.get("label") != null) try label(o, "label") else null,
             .host = if (o.get("host") != null) try str(o, "host", max_id_bytes) else null,
         } else null },
+        .host_add => .{ .host_add = .{ .name = try nonEmptyStr(o, "name", 63), .endpoint = try nonEmptyStr(o, "endpoint", 512) } },
+        .host_remove => .{ .host_remove = try nonEmptyStr(o, "host", max_id_bytes) },
+        .host_info => .{ .host_info = try nonEmptyStr(o, "host", max_id_bytes) },
+        .host_edit => .{ .host_edit = .{
+            .host = try nonEmptyStr(o, "host", max_id_bytes),
+            .name = try nonEmptyStr(o, "name", 63),
+            .endpoint = try optNonEmptyStr(o, "endpoint", 512),
+        } },
         .new_terminal => .{ .new_terminal = try str(o, "session", max_id_bytes) },
         .destroy_session => .{ .destroy_session = try str(o, "session", max_id_bytes) },
         .rename_session => .{ .rename_session = .{ .session = try str(o, "session", max_id_bytes), .label = try label(o, "label") } },
@@ -646,6 +667,10 @@ const one_of_each = [_][]const u8{
     "{\"t\":\"clip\"}",
     "{\"t\":\"term_action\",\"action\":\"reset\",\"session\":\"s\",\"block\":\"b\"}",
     "{\"t\":\"observe\",\"on\":true}",
+    "{\"t\":\"host_add\",\"name\":\"build\",\"endpoint\":\"ssh://build.example\"}",
+    "{\"t\":\"host_remove\",\"host\":\"@00000000000000000000000000000001\"}",
+    "{\"t\":\"host_info\",\"host\":\"build\"}",
+    "{\"t\":\"host_edit\",\"host\":\"build\",\"name\":\"worker\",\"endpoint\":\"ssh://worker.example\"}",
     "{\"t\":\"new_session\",\"label\":\"work\"}",
     "{\"t\":\"new_terminal\",\"session\":\"s\"}",
     "{\"t\":\"rename_session\",\"session\":\"s\",\"label\":\"x\"}",
