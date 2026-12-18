@@ -443,7 +443,7 @@ Use a unique name for each configured host (up to 16 additional hosts). For a sa
   to fit the terminal to your screen ("Fit Rex to this screen" in Settings); elsewhere it shrinks the
   text to fit instead. **+/−** in Settings changes the text size. Use **Wheel speed** in Settings to adjust the mouse-wheel scrollback speed.
 - **Needs attention.** Select **Needs attention** in the sidebar to see programs that report blocked or error status. A process exit changes its pane indicator, not the program-status notification count.
-  Each row names the terminal and reason. Selecting it opens the pane without starting to type into it.
+  The filter appears only when a pane needs attention. Each row names the terminal and reason. Selecting it opens the pane without starting to type into it. If the last item clears while the filter is open, select **Show all sessions** to return.
   Folded sessions show a count. The page title counts only blocked and failed programs, not bells or notifications.
   Typing, reading the prompt, or dismissing a notification does not resolve a blocked status. Rex must report that it changed.
   The bridge reads current program status after startup and reconnect. While status is pending or incomplete, the attention list says so. This check does not replay sounds or notifications.

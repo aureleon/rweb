@@ -1343,12 +1343,18 @@ function renderAttention() {
       fold.parentNode.after(summary); fold.setAttribute('aria-description', summary.textContent);
     }
   }
+  const toggleFocused = document.activeElement === toggle;
+  toggle.hidden = !pending.length;
   toggle.classList.toggle('has-waiting', pending.length > 0);
   $('attention-count').textContent = String(pending.length);
   toggle.setAttribute('aria-pressed', String(state.attentionOnly));
   list.hidden = !state.attentionOnly; $('tree').hidden = state.attentionOnly;
   $('rail-heading').textContent = state.attentionOnly ? 'Panes needing attention' : 'Sessions';
-  if (!state.attentionOnly) { list.replaceChildren(); return; }
+  if (!state.attentionOnly) {
+    list.replaceChildren();
+    if (toggleFocused && toggle.hidden) $('list-search').focus({preventScroll: true});
+    return;
+  }
   const focused = list.contains(document.activeElement) ? document.activeElement.dataset.target : null;
   const frag = document.createDocumentFragment(), q = $('list-search').value;
   let back = null;
@@ -1368,9 +1374,18 @@ function renderAttention() {
   const status = !link.healthy || !state.rexUp ? 'Waiting for connection.'
     : state.attentionPartial ? 'Only part of this workspace has status coverage.'
     : state.attentionPending ? 'Waiting for pane status…' : '';
-  if (status || !frag.childElementCount) frag.append(el('div', 'dim pempty', status || (q.trim() ? 'No matching panes.' : 'No panes currently need attention.')));
+  if (status || !frag.childElementCount) frag.append(el('div', 'dim pempty', status || (pending.length ? 'No matching panes.' : 'All caught up.')));
+  let all = null;
+  if (!pending.length) {
+    all = el('button', 'show-sessions', 'Show all sessions'); all.type = 'button'; all.dataset.target = 'all';
+    all.onclick = () => {
+      state.attentionOnly = false; $('list-search').value = ''; renderTree();
+      $('list-search').focus({preventScroll: true});
+    };
+    frag.append(all);
+  }
   list.replaceChildren(frag);
-  if (focused) (back || toggle).focus({preventScroll: true});
+  if (focused || (toggleFocused && toggle.hidden)) (back || all || toggle).focus({preventScroll: true});
 }
 function renderSessionTree() {
   const root = $('tree'); root.replaceChildren();
