@@ -59,18 +59,41 @@ pub fn parse(gpa: Allocator, json: []const u8) Allocator.Error!?OwnedParsed {
 /// Read an alert from an already-parsed Rex `event` JSON tree (no second JSON parse). Copies only
 /// the bounded validated fields into the returned arena.
 pub fn fromValue(gpa: Allocator, root: std.json.Value) Allocator.Error!?OwnedParsed {
+    return fromBlockEvent(gpa, blockEvent(root) orelse return null);
+}
+
+pub fn fromBlockEvent(gpa: Allocator, ev: BlockEvent) Allocator.Error!?OwnedParsed {
     var out_arena = std.heap.ArenaAllocator.init(gpa);
     errdefer out_arena.deinit();
     const out_al = out_arena.allocator();
 
-    const parsed = try parseValue(out_al, root) orelse {
+    const parsed = try parseValue(out_al, ev) orelse {
         out_arena.deinit();
         return null;
     };
     return .{ .arena = out_arena, .value = parsed };
 }
 
-fn parseValue(al: Allocator, root: std.json.Value) Allocator.Error!?Parsed {
+pub const BlockEvent = struct {
+    session: []const u8,
+    block: []const u8,
+    name: []const u8,
+    payload: ?std.json.Value,
+
+    pub fn reportsWorking(ev: BlockEvent) bool {
+        if (!std.mem.eql(u8, ev.name, "program_status_changed")) return false;
+        const rec = field(ev.payload orelse return false, "record") orelse return false;
+        const state = strField(rec, "state") orelse return false;
+        return std.mem.eql(u8, state, "working");
+    }
+
+    pub fn exitRemoval(ev: BlockEvent) bool {
+        const reason = strField(ev.payload orelse return false, "reason") orelse return false;
+        return std.mem.eql(u8, ev.name, "program_status_removed") and std.mem.eql(u8, reason, "child_exited");
+    }
+};
+
+pub fn blockEvent(root: std.json.Value) ?BlockEvent {
     const outer = field(root, "payload") orelse return null;
     const outer_ty = strField(outer, "type") orelse return null;
     if (!std.mem.eql(u8, outer_ty, "session_event")) return null;
@@ -92,8 +115,14 @@ fn parseValue(al: Allocator, root: std.json.Value) Allocator.Error!?Parsed {
         if (creator != .string or !std.mem.eql(u8, creator.string, "com.superlogical.terminal")) return null;
     }
 
-    const name = strField(bp, "name") orelse return null;
-    const ev_pl = field(bp, "payload");
+    return .{ .session = sid, .block = bid, .name = strField(bp, "name") orelse return null, .payload = field(bp, "payload") };
+}
+
+fn parseValue(al: Allocator, event: BlockEvent) Allocator.Error!?Parsed {
+    const sid = event.session;
+    const bid = event.block;
+    const name = event.name;
+    const ev_pl = event.payload;
 
     if (std.mem.eql(u8, name, "bell")) {
         return .{ .session = try al.dupe(u8, sid), .block = try al.dupe(u8, bid), .kind = .bell };
@@ -206,8 +235,10 @@ pub fn formatJson(gpa: Allocator, p: Parsed) Allocator.Error![]u8 {
 }
 
 /// The current program status for one pane. A bell has no effect on this state.
+pub const State = enum { working, done, @"error", blocked, passed, failed };
+
 pub const Status = struct {
-    kind: Kind = .clear,
+    state: ?State = null,
     detail: ?Detail = null,
     bytes: [max_text_bytes]u8 = @splat(0),
     len: u8 = 0,
@@ -215,11 +246,15 @@ pub const Status = struct {
     pub fn init(al: Allocator, state: []const u8, detail: ?[]const u8, msg: ?[]const u8) Allocator.Error!Status {
         var s: Status = .{};
         if (std.mem.eql(u8, state, "blocked")) {
-            s.kind = .blocked;
+            s.state = .blocked;
             s.detail = parseDetail(detail);
         } else if (std.mem.eql(u8, state, "error")) {
-            s.kind = .@"error";
-        } else return s;
+            s.state = .@"error";
+        } else {
+            if (std.mem.eql(u8, state, "working")) s.state = .working;
+            if (std.mem.eql(u8, state, "done")) s.state = .done;
+            return s;
+        }
         if (msg) |raw| if (try cleanText(al, raw, max_text_bytes)) |text| {
             defer al.free(text);
             @memcpy(s.bytes[0..text.len], text);
@@ -377,12 +412,12 @@ test "current status sanitizes reason text and releases each allocation" {
     try testing.checkAllAllocationFailures(testing.allocator, struct {
         fn run(al: Allocator) !void {
             const s = try Status.init(al, "blocked", "auth", "\x1b Sign\n in? \u{202e}");
-            try testing.expectEqual(Kind.blocked, s.kind);
+            try testing.expectEqual(State.blocked, s.state.?);
             try testing.expectEqual(Detail.auth, s.detail.?);
             try testing.expectEqualStrings("Sign in?", s.bytes[0..s.len]);
-            const idle = try Status.init(al, "working", "auth", "stale");
-            try testing.expectEqual(Kind.clear, idle.kind);
-            try testing.expectEqual(0, idle.len);
+            const working = try Status.init(al, "working", "auth", "stale");
+            try testing.expectEqual(State.working, working.state.?);
+            try testing.expectEqual(0, working.len);
         }
     }.run, .{});
 }

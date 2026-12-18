@@ -676,6 +676,11 @@ pub const Hub = struct {
     alerts: alert.Tracker = .{},
     // Shared across viewers. Only the supervisor reads status from Rex.
     status_panes: std.ArrayList(StatusPane) = .empty,
+    // A short-lived program can exit before the tree names its pane.
+    early_exits: [32]EarlyExit = undefined,
+    early_exit_count: usize = 0,
+    exit_dirty: bool = false,
+    exit_publish_after_ms: i64 = 0,
     status_truncated: bool = false,
     status_tree_retry_ms: i64 = no_status_due,
     status_after_ms: i64 = 0,
@@ -684,19 +689,51 @@ pub const Hub = struct {
     /// Rounds of the supervisor's loop, for tests of how often it wakes.
     supervisor_rounds: std.atomic.Value(u64) = .init(0),
 
-    const StatusPane = struct {
+    const PaneKey = struct {
         ids: [2 * protocol.max_id_bytes]u8 = undefined,
         slen: usize,
         blen: usize,
+
+        fn init(sid: []const u8, bid: []const u8) PaneKey {
+            var k: PaneKey = .{ .slen = sid.len, .blen = bid.len };
+            @memcpy(k.ids[0..sid.len], sid);
+            @memcpy(k.ids[sid.len..][0..bid.len], bid);
+            return k;
+        }
+
+        fn matches(k: *const PaneKey, sid: []const u8, bid: []const u8) bool {
+            return std.mem.eql(u8, k.ids[0..k.slen], sid) and std.mem.eql(u8, k.ids[k.slen..][0..k.blen], bid);
+        }
+    };
+    const EarlyExit = struct { key: PaneKey, code: i64, expires_ms: i64 };
+
+    const StatusPane = struct {
+        key: PaneKey,
         due_ms: i64 = 0,
         confirmed: bool = false,
         status: alert.Status = .{},
+        // Only a child_exited control event supplies this code. process.last_exit
+        // can refer to an earlier run and says nothing about a shell command.
+        exit_code: ?i64 = null,
+
+        fn exited(p: *StatusPane, code: i64) void {
+            p.status = .{};
+            p.exit_code = code;
+            p.confirmed = true;
+            p.due_ms = no_status_due;
+        }
+
+        fn state(p: *const StatusPane) ?alert.State {
+            if (p.status.state) |s| return s;
+            const code = p.exit_code orelse return null;
+            return if (code == 0) .passed else .failed;
+        }
 
         fn session(p: *const StatusPane) []const u8 {
-            return p.ids[0..p.slen];
+            return p.key.ids[0..p.key.slen];
         }
         fn block(p: *const StatusPane) []const u8 {
-            return p.ids[p.slen..][0..p.blen];
+            return p.key.ids[p.key.slen..][0..p.key.blen];
         }
     };
     const no_status_due = std.math.maxInt(i64);
@@ -2116,7 +2153,7 @@ pub const Hub = struct {
             i -= 1;
             const p = &h.status_panes.items[i];
             if (h.knownTerminalLocked(p.session(), p.block())) continue;
-            attention_changed = attention_changed or p.status.kind != .clear;
+            attention_changed = attention_changed or p.state() != null;
             _ = h.status_panes.swapRemove(i);
         }
         var truncated = false;
@@ -2131,9 +2168,11 @@ pub const Hub = struct {
                 continue;
             }
             const p = h.status_panes.addOneAssumeCapacity();
-            p.* = .{ .slen = s.id.len, .blen = b.id.len };
-            @memcpy(p.ids[0..s.id.len], s.id);
-            @memcpy(p.ids[s.id.len..][0..b.id.len], b.id);
+            p.* = .{ .key = PaneKey.init(s.id, b.id) };
+            if (h.takeEarlyExitLocked(s.id, b.id)) |code| {
+                p.exited(code);
+                attention_changed = true;
+            }
         };
         attention_changed = attention_changed or truncated != h.status_truncated;
         h.status_truncated = truncated;
@@ -2219,6 +2258,11 @@ pub const Hub = struct {
                 } else next = @min(next, last_tree_ms + tree_gap_ms);
             }
             if (h.ctl.isConnected()) next = @min(next, h.readDueStatus(now));
+            h.mu.lockUncancelable(h.io);
+            if (h.exit_dirty) {
+                if (now >= h.exit_publish_after_ms) h.broadcastAttentionLocked() else next = @min(next, h.exit_publish_after_ms);
+            }
+            h.mu.unlock(h.io);
             wait_ms = if (next == std.math.maxInt(i64)) supervisor_idle_ms else next - std.Io.Clock.awake.now(h.io).toMilliseconds();
         }
     }
@@ -2276,11 +2320,13 @@ pub const Hub = struct {
         h.mu.lockUncancelable(h.io);
         defer h.mu.unlock(h.io);
         h.alerts.clearAll(h.gpa);
+        h.early_exit_count = 0;
         h.status_tree_retry_ms = std.Io.Clock.awake.now(h.io).toMilliseconds() + 30_000;
         for (h.status_panes.items) |*p| {
             p.due_ms = 0;
             p.confirmed = false;
             p.status = .{};
+            p.exit_code = null;
         }
         h.broadcastAttentionLocked();
         for (h.viewers.items) |v| if (!v.pane) v.pushAlert(0, true, "{\"t\":\"alert\",\"kind\":\"reset\"}");
@@ -2288,9 +2334,31 @@ pub const Hub = struct {
 
     fn statusPaneLocked(h: *Hub, sid: []const u8, bid: []const u8) ?*StatusPane {
         for (h.status_panes.items) |*p| {
-            if (std.mem.eql(u8, p.session(), sid) and std.mem.eql(u8, p.block(), bid)) return p;
+            if (p.key.matches(sid, bid)) return p;
         }
         return null;
+    }
+
+    fn takeEarlyExitLocked(h: *Hub, sid: []const u8, bid: []const u8) ?i64 {
+        for (h.early_exits[0..h.early_exit_count], 0..) |hint, i| {
+            if (!hint.key.matches(sid, bid)) continue;
+            h.early_exit_count -= 1;
+            h.early_exits[i] = h.early_exits[h.early_exit_count];
+            return if (hint.expires_ms > Io.Clock.awake.now(h.io).toMilliseconds()) hint.code else null;
+        }
+        return null;
+    }
+
+    fn rememberEarlyExitLocked(h: *Hub, sid: []const u8, bid: []const u8, code: i64) void {
+        _ = h.takeEarlyExitLocked(sid, bid);
+        var i = h.early_exit_count;
+        if (i == h.early_exits.len) {
+            i = 0;
+            for (h.early_exits, 0..) |hint, j| {
+                if (hint.expires_ms < h.early_exits[i].expires_ms) i = j;
+            }
+        } else h.early_exit_count += 1;
+        h.early_exits[i] = .{ .key = PaneKey.init(sid, bid), .code = code, .expires_ms = Io.Clock.awake.now(h.io).toMilliseconds() + 30_000 };
     }
 
     fn statusPendingLocked(h: *Hub) bool {
@@ -2301,17 +2369,32 @@ pub const Hub = struct {
 
     fn attentionJsonLocked(h: *Hub) ![]u8 {
         var items: [alert.max_tracked_terminals]alert.Parsed = undefined;
+        const Indicator = struct { session: []const u8, block: []const u8, state: alert.State, exit_code: ?i64 };
+        var statuses: [alert.max_tracked_terminals]Indicator = undefined;
         var n: usize = 0;
+        var count: usize = 0;
         for (h.status_panes.items) |*p| {
+            const state = p.state() orelse continue;
+            if (p.confirmed and h.rex_up) {
+                statuses[count] = .{ .session = p.session(), .block = p.block(), .state = state, .exit_code = p.exit_code };
+                count += 1;
+            }
+            // Keep last-known actionable items while pending, as before.
+            const kind: alert.Kind = switch (state) {
+                .blocked => .blocked,
+                .@"error" => .@"error",
+                .working, .done, .passed, .failed => continue,
+            };
             const s = &p.status;
-            if (s.kind == .clear) continue;
-            items[n] = .{ .session = p.session(), .block = p.block(), .kind = s.kind, .detail = s.detail, .msg = if (s.len > 0) s.bytes[0..s.len] else null };
+            items[n] = .{ .session = p.session(), .block = p.block(), .kind = kind, .detail = s.detail, .msg = if (s.len > 0) s.bytes[0..s.len] else null };
             n += 1;
         }
-        return std.json.Stringify.valueAlloc(h.gpa, .{ .t = "attention", .items = items[0..n], .truncated = h.status_truncated, .pending = h.statusPendingLocked() }, .{ .emit_null_optional_fields = false });
+        return std.json.Stringify.valueAlloc(h.gpa, .{ .t = "attention", .items = items[0..n], .statuses = statuses[0..count], .truncated = h.status_truncated, .pending = h.statusPendingLocked() }, .{ .emit_null_optional_fields = false });
     }
 
     fn broadcastAttentionLocked(h: *Hub) void {
+        h.exit_dirty = false;
+        h.exit_publish_after_ms = Io.Clock.awake.now(h.io).toMilliseconds() + 100;
         if (h.viewers.items.len == 0) return;
         const text = h.attentionJsonLocked() catch return;
         defer h.gpa.free(text);
@@ -2348,7 +2431,7 @@ pub const Hub = struct {
             const was_pending = h.statusPendingLocked();
             var changed = false;
             if (result) |status| {
-                changed = !std.meta.eql(p.status, status);
+                changed = !std.meta.eql(p.status, status) or (!p.confirmed and status.state != null);
                 p.status = status;
                 p.confirmed = true;
             } else |_| {
@@ -2390,24 +2473,70 @@ pub const Hub = struct {
         return if (v == 0) 1 else v;
     }
 
+    fn invalidateStatusLocked(h: *Hub, p: *StatusPane, now: i64) void {
+        const publish = !h.statusPendingLocked() or (p.confirmed and p.state() != null);
+        p.confirmed = false;
+        p.due_ms = @min(now, p.due_ms);
+        if (publish) h.broadcastAttentionLocked();
+    }
+
     fn handleAlert(h: *Hub, root: std.json.Value) void {
-        var parsed = (alert.fromValue(h.gpa, root) catch return) orelse return;
+        const ev = alert.blockEvent(root) orelse return;
+        if (std.mem.eql(u8, ev.name, "child_exited")) {
+            const payload = ev.payload orelse return;
+            if (payload != .object) return;
+            const code = payload.object.get("exit_code") orelse return;
+            if (code != .integer) return;
+            h.mu.lockUncancelable(h.io);
+            defer h.mu.unlock(h.io);
+            const p = h.statusPaneLocked(ev.session, ev.block) orelse return h.rememberEarlyExitLocked(ev.session, ev.block, code.integer);
+            if (p.exit_code != code.integer) {
+                p.exited(code.integer);
+                h.exit_dirty = true;
+            }
+            return;
+        }
+        if (std.mem.eql(u8, ev.name, "process_changed")) {
+            const payload = ev.payload orelse return;
+            if (payload != .object) return;
+            const fg = payload.object.get("foreground") orelse return;
+            if (fg != .object) return;
+            const pid = fg.object.get("pid") orelse return;
+            if (pid != .integer or pid.integer <= 0) return;
+            h.mu.lockUncancelable(h.io);
+            defer h.mu.unlock(h.io);
+            _ = h.takeEarlyExitLocked(ev.session, ev.block);
+            const p = h.statusPaneLocked(ev.session, ev.block) orelse return;
+            if (p.exit_code != null) {
+                // A live foreground process supersedes the exit, but is not a working status.
+                p.exit_code = null;
+                h.exit_dirty = true;
+            }
+            return;
+        }
+        var parsed = (alert.fromBlockEvent(h.gpa, ev) catch return) orelse return;
         defer parsed.deinit();
         const now = std.Io.Clock.awake.now(h.io).toMilliseconds();
         h.mu.lockUncancelable(h.io);
         defer h.mu.unlock(h.io);
-        if (!h.knownTerminalLocked(parsed.value.session, parsed.value.block)) return;
         // A change/removal concerns one record. Another record can still be blocked.
         // Reconcile even when the live toast hits its cooldown.
         switch (parsed.value.kind) {
-            .blocked, .@"error", .clear => if (h.statusPaneLocked(parsed.value.session, parsed.value.block)) |p| {
-                const was_pending = h.statusPendingLocked();
-                p.confirmed = false;
-                p.due_ms = @min(now, p.due_ms);
-                if (!was_pending) h.broadcastAttentionLocked();
+            .blocked, .@"error", .clear => {
+                const exit_cleanup = ev.exitRemoval();
+                if (!exit_cleanup) _ = h.takeEarlyExitLocked(ev.session, ev.block);
+                if (h.statusPaneLocked(ev.session, ev.block)) |p| {
+                    // A working report cannot change an already-confirmed working primary.
+                    const same_work = p.confirmed and p.status.state == .working and ev.reportsWorking();
+                    if (!same_work and (!exit_cleanup or p.exit_code == null)) {
+                        h.invalidateStatusLocked(p, now);
+                        p.exit_code = null;
+                    }
+                }
             },
             .bell, .notify => {},
         }
+        if (!h.knownTerminalLocked(ev.session, ev.block)) return;
         const allow = h.alerts.allow(h.gpa, parsed.value, now) catch return;
         if (!allow or h.viewers.items.len == 0) return;
 
@@ -4226,11 +4355,15 @@ test "hub: the tree carries each window's panes in Rex's order, and leaves the w
 }
 
 fn expectAttention(v: *Viewer, expected: []const u8, pending: bool) !void {
+    return expectAttentionWith(v, expected, "", pending);
+}
+
+fn expectAttentionWith(v: *Viewer, expected: []const u8, also: []const u8, pending: bool) !void {
     const end = Io.Clock.awake.now(testing.io).toMilliseconds() + 3_000;
     while (Io.Clock.awake.now(testing.io).toMilliseconds() < end) {
         const f = (try v.next(50)) orelse continue;
         defer f.deinit(testing.allocator);
-        if (f.kind == .attention and std.mem.indexOf(u8, f.data, expected) != null and
+        if (f.kind == .attention and std.mem.indexOf(u8, f.data, expected) != null and std.mem.indexOf(u8, f.data, also) != null and
             std.mem.indexOf(u8, f.data, if (pending) "\"pending\":true" else "\"pending\":false") != null) return;
     }
     return error.AttentionTimeout;
@@ -4256,6 +4389,108 @@ test "hub: attention stays pending until the first read confirms an idle pane" {
     try expectAttention(v, "\"items\":[]", false);
 }
 
+fn fakePaneEvent(f: *fake.Fake, pane: anytype, name: []const u8, payload: anytype) !void {
+    const text = try std.json.Stringify.valueAlloc(testing.allocator, .{ .type = "session_event", .payload = .{ .session_id = pane.session_id, .event = .{ .type = "block_event", .payload = .{ .block_id = pane.block_id, .creator_name = "com.superlogical.terminal", .name = name, .payload = payload } } } }, .{});
+    defer testing.allocator.free(text);
+    f.broadcastEvent(text);
+}
+
+fn expectPaneIndicator(v: *Viewer, pane: anytype, state: alert.State, code: ?i64) !void {
+    const indicator = try std.json.Stringify.valueAlloc(testing.allocator, .{ .session = pane.session_id, .block = pane.block_id, .state = state, .exit_code = code }, .{ .emit_null_optional_fields = false });
+    defer testing.allocator.free(indicator);
+    const expected = try std.fmt.allocPrint(testing.allocator, "\"items\":[],\"statuses\":[{s}]", .{indicator});
+    defer testing.allocator.free(expected);
+    try expectAttention(v, expected, false);
+}
+
+test "hub: confirmed pane status is separate from actionable items and terminal program exit" {
+    const a = testing.allocator;
+    const io = testing.io;
+    const f = try fake.Fake.startLoopback(a, io);
+    defer f.deinit();
+    const pane = try f.createSession("rweb-test-pane-status");
+    const ctl = try Control.open(a, io, .{ .connector = f.loopbackConnector() });
+    defer ctl.close();
+    const h = try Hub.open(a, io, ctl, .{});
+    defer h.close();
+    const v = try h.addViewer();
+    defer h.removeViewer(v);
+    try expectAttention(v, "\"items\":[],\"statuses\":[]", false);
+
+    try fakePaneEvent(f, pane, "child_exited", .{ .exit_code = 0 });
+    try expectPaneIndicator(v, pane, .passed, 0);
+    try fakePaneEvent(f, pane, "child_exited", .{ .exit_code = 17 });
+    try expectPaneIndicator(v, pane, .failed, 17);
+    try fakePaneEvent(f, pane, "process_changed", .{ .foreground = .{ .pid = 7 } });
+    try expectAttention(v, "\"items\":[],\"statuses\":[]", false);
+
+    // The exit supersedes retained program records. Only a later event can replace it.
+    f.mu.lockUncancelable(io);
+    f.status_payload = "{\"records\":[{\"state\":\"done\"},{\"state\":\"working\"}]}";
+    f.mu.unlock(io);
+    const report = .{ .record = .{ .state = "working" } };
+    try fakePaneEvent(f, pane, "program_status_changed", report);
+    try expectPaneIndicator(v, pane, .working, null);
+    f.mu.lockUncancelable(io);
+    const reads = f.status_reads;
+    f.mu.unlock(io);
+    try fakePaneEvent(f, pane, "program_status_changed", report);
+    try fakePaneEvent(f, pane, "bell", .{});
+    const bell = (try waitFrame(v, struct {
+        fn matches(data: []const u8, binary: bool) bool {
+            return isAlert(data, binary) and std.mem.indexOf(u8, data, "\"kind\":\"bell\"") != null;
+        }
+    }.matches)) orelse return error.NoBell;
+    bell.deinit(a);
+    {
+        h.mu.lockUncancelable(io);
+        defer h.mu.unlock(io);
+        const p = h.statusPaneLocked(pane.session_id, pane.block_id).?;
+        try testing.expect(p.confirmed and p.due_ms == Hub.no_status_due);
+    }
+    {
+        f.mu.lockUncancelable(io);
+        defer f.mu.unlock(io);
+        try testing.expectEqual(reads, f.status_reads);
+    }
+    try fakePaneEvent(f, pane, "child_exited", .{ .exit_code = 1 });
+    try fakePaneEvent(f, pane, "program_status_removed", .{ .reason = "child_exited" });
+    try expectPaneIndicator(v, pane, .failed, 1);
+    try fakePaneEvent(f, pane, "program_status_changed", report);
+    try expectPaneIndicator(v, pane, .working, null);
+    h.broadcastRexState(false);
+    try expectAttention(v, "\"items\":[],\"statuses\":[]", true);
+    f.mu.lockUncancelable(io);
+    f.status_payload = "{\"records\":[{\"state\":\"done\"}]}";
+    f.mu.unlock(io);
+    f.dropControlConnections();
+    try expectPaneIndicator(v, pane, .done, null);
+    f.mu.lockUncancelable(io);
+    f.status_payload = "{\"records\":[]}";
+    f.mu.unlock(io);
+    try fakePaneEvent(f, pane, "program_status_removed", .{ .reason = "prompt" });
+    try expectAttention(v, "\"items\":[],\"statuses\":[]", false);
+}
+
+test "hub: an exit before tree discovery reaches the newly listed pane" {
+    const a = testing.allocator;
+    const io = testing.io;
+    const f = try fake.Fake.startLoopback(a, io);
+    defer f.deinit();
+    const ctl = try Control.open(a, io, .{ .connector = f.loopbackConnector() });
+    defer ctl.close();
+    const h = try Hub.open(a, io, ctl, .{});
+    defer h.close();
+    const v = try h.addViewer();
+    defer h.removeViewer(v);
+    try expectAttention(v, "\"statuses\":[]", false);
+    const pane = try f.createSession("rweb-test-short-command");
+    try fakePaneEvent(f, pane, "child_exited", .{ .exit_code = 3 });
+    try fakePaneEvent(f, pane, "program_status_removed", .{ .reason = "child_exited" });
+    f.broadcastEvent("{\"type\":\"session_created\",\"payload\":{}}");
+    try expectPaneIndicator(v, pane, .failed, 3);
+}
+
 test "hub: attention hydrates without viewers and reconciles all records after removal and reconnect" {
     const a = testing.allocator;
     const io = testing.io;
@@ -4276,7 +4511,7 @@ test "hub: attention hydrates without viewers and reconciles all records after r
     }.ok, 3_000);
     const v = try h.addViewer();
     defer h.removeViewer(v);
-    try expectAttention(v, "\"kind\":\"error\"", false);
+    try expectAttentionWith(v, "\"kind\":\"error\"", "\"state\":\"error\"", false);
     {
         const second = try h.addViewer();
         defer h.removeViewer(second);
@@ -4293,7 +4528,7 @@ test "hub: attention hydrates without viewers and reconciles all records after r
     f.status_payload = "{\"records\":[{\"state\":\"blocked\",\"kind\":\"permission\",\"msg\":\"Allow?\"}]}";
     f.mu.unlock(io);
     f.broadcastEvent(removed);
-    try expectAttention(v, "\"detail\":\"permission\"", false);
+    try expectAttentionWith(v, "\"detail\":\"permission\"", "\"state\":\"blocked\"", false);
     f.mu.lockUncancelable(io);
     f.status_payload = "{}";
     f.mu.unlock(io);
