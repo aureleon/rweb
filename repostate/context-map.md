@@ -26,17 +26,4 @@ owner's machines, tailnet, accounts or private repositories goes here (AGENTS.md
 
 ## Handoff
 
-**2026-12-10.** The unreleased work for the next version includes the
-[libghostty-vt 1.1.0 intake and Rex revision 37 review](../docs/upstream-check.md) and a
-[10-second deadline for stalled macOS DNS lookups](../docs/security-review-2026-11-27-round7.md#macos-deadline-check-2026-12-10).
-The Debug suite passed. The ReleaseSafe suite against live Rex passed 529 tests with 9 skips.
-A real doctor process timed out and reaped its worker during a simulated 45-second lookup. Keep collecting
-changes on `main` until the owner requests a release.
-
-**Last release.** `v0.6.0` at `8faabc8` has signed checksums, Homebrew and AUR packages, and generated
-winget manifests. Deployment records and Serve verification belong to the setup repository.
-The winget 0.4.0 submission awaits review in `microsoft/winget-pkgs` (#496491) before 0.5.0.
-
-**Still open.** GitHub support ticket #5106249 concerns removal of pre-rewrite commits. The owner
-receives the replies. The [history rewrite record](../docs/history-rewrite-2026-12-05.md) maps old tags
-to new commits and explains the commit IDs embedded in previously released binaries.
+The local bridge-first stack is being replayed in two phases. This bridge commit covers “Identify terminal info replies”. The source snapshot for the finished stack is `791a899`.

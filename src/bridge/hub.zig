@@ -1121,7 +1121,7 @@ pub const Hub = struct {
         var res = api.termInfo(term.session_id, term.block_id) catch |e| return h.fail(v, "info", e);
         defer res.deinit();
         const i = res.value;
-        const out = std.json.Stringify.valueAlloc(h.gpa, .{ .t = "info", .state = i.state, .status_kind = i.status_kind, .status_msg = i.status_msg, .progress = i.progress, .title = i.title, .pwd = i.pwd, .program = i.program, .exit_code = i.exit_code, .ports = i.ports }, .{}) catch return;
+        const out = std.json.Stringify.valueAlloc(h.gpa, .{ .t = "info", .session = term.session_id, .block = term.block_id, .state = i.state, .status_kind = i.status_kind, .status_msg = i.status_msg, .progress = i.progress, .title = i.title, .pwd = i.pwd, .program = i.program, .exit_code = i.exit_code, .ports = i.ports }, .{}) catch return;
         v.pushTextOwned(out);
     }
 
