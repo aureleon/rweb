@@ -28,6 +28,8 @@ class ClipboardFilesTest(unittest.TestCase):
 
     def tool(self, selector):
         self.loc('#more').click()
+        if selector == '#pop-dl':
+            self.page.get_by_role('tab', name='Files').click()
         self.loc(selector).click()
 
     def test_pointer_selection(self):
@@ -77,6 +79,7 @@ class ClipboardFilesTest(unittest.TestCase):
 
     def pick(self, *names):
         self.loc('#more').click()
+        self.page.get_by_role('tab', name='Files').click()
         with self.page.expect_file_chooser() as chooser:
             self.loc('#pop-ul').click()
         chooser.value.set_files([{'name': n, 'mimeType': 'text/plain', 'buffer': b'fixture'} for n in names])

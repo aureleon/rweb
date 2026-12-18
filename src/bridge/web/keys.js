@@ -92,15 +92,15 @@
   // send text; `repeat` keys repeat while held.
   // Enter, ^C and Esc come first (emphasized as primary action keys) so they show without scrolling.
   const ROW_MAIN = [
-    // `po` is the key's place in the phone's row and `sym` its label there: Esc and ^C on the left,
-    // then Enter, ⌃ ⌥ ⇧ ⇥ and ⋯ in the middle capsule (owner, 2026-12-07).
-    {label: 'Enter', key: 'enter', tone: 'primary', po: 10},
+    // `po` is the key's place in the phone's row. `sym` is its compact key glyph.
+    // Phone CSS also positions Control and Option in the collapsed row.
+    {label: 'Enter', key: 'enter', tone: 'primary', po: 13, sym: '↵', title: 'Enter'},
     {label: '^C', key: 'key_c', mods: {ctrl: true}, title: 'Ctrl+C', tone: 'danger', po: 2},
     {label: 'Esc', key: 'escape', tone: 'warn', po: 1},
-    {label: 'Tab', key: 'tab', po: 14, sym: '⇥'},
-    {label: 'Ctrl', latch: 'ctrl', po: 11, sym: '⌃'},
-    {label: 'Alt', latch: 'alt', po: 12, sym: '⌥'},
-    {label: 'Shift', latch: 'shift', po: 13, sym: '⇧'},
+    {label: 'Tab', key: 'tab', po: 11, sym: '⇥', title: 'Tab'},
+    {label: 'Ctrl', latch: 'ctrl', sym: '⌃', title: 'Control'},
+    {label: 'Alt', latch: 'alt', sym: '⌥', title: 'Option (Alt)'},
+    {label: 'Shift', latch: 'shift', po: 12, sym: '⇧', title: 'Shift'},
     {label: '↑', key: 'arrow_up', repeat: true, title: 'Up'},
     {label: '↓', key: 'arrow_down', repeat: true, title: 'Down'},
     {label: '←', key: 'arrow_left', repeat: true, title: 'Left'},

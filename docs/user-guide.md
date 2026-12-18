@@ -447,8 +447,8 @@ that still needs to be resolved waits for local Rex at startup.
   **View only** and **Settings** are at the bottom. Back returns to the list. Reloading while in **Sessions** keeps the list open.
   The overlapping-squares **Tabs** button beside **View only** opens the tab overview. Each card shows a terminal preview and a caption. For windows with multiple panes, the caption shows a split icon followed by the pane names on one line. Single-pane cards show a custom window name or fall back to the pane name. Each dot selects a session, and the icon beside the session title identifies the host as local or remote.
   Tap the pane count in the top bar to switch panes in the current tab or choose **Split right** or **Split below**. Swipe sideways on the terminal to change panes, or on the header to change tabs. Swiping past the last pane creates a split when changes are enabled.
-  The status indicator sits beside the pane name. The subtitle shows the host and session. Use **Tools** to move, float, dock, minimize, or restore a pane. Selecting a pane also changes Rex's focus unless **View only** is on.
-- **Tablet and desktop.** The navigator shows the host you are browsing. Above the console, the session title and host identify the terminal on screen. Tabs and split panes share the same console frame. On a tablet, the list starts open on the left and can be collapsed.
+  The status indicator sits beside the pane name. The subtitle shows the host and session. Open the pane picker and select **Manage pane** to rename, move, float, dock, minimize, restore, or close a pane. To rename or close a session, go back to Sessions and select Edit. Selecting a pane also changes Rex's focus unless **View only** is on.
+- **Tablet and desktop.** The navigator shows the host you are browsing. Above the console, the terminal name and status appear above its host and session. Live details and listening ports appear beside the subtitle when available. Tabs and split panes share the same console frame. On a tablet, the list starts open on the left and can be collapsed.
 - **Split windows and floating panes (tablet and desktop).** A Rex window with several panes is drawn as Rex lays it out
   when every pane can be read at its size (at least 9 px text, at most 8 terminals); otherwise one pane at
   a time, switched with the tabs. The focused pane (accent header) takes typing; click another to focus
@@ -477,12 +477,13 @@ that still needs to be resolved waits for local Rex at startup.
   The [split preview](../assets/screenshots/split-preview.png) marks the target. The other three edges also accept drops. Drag along the tab strip to reorder whole Rex windows. The marker appears at the destination window's boundary. Press Escape to cancel.
   A drop moves an existing terminal within its session. It does not start a shell. Use the wterm renderer and Auto layout for live splits.
 - **Physical keyboard.** Focus a terminal before typing. Press **F6** to move between the terminal and **Tools**.
-  To send F6 to the program itself, use **Tools → Send F6**. Tab and Escape still go to the terminal program when it has focus. In a menu, use the arrow keys to select an action. Ctrl+U and Ctrl+W go to the terminal program when the browser delivers them.
-  Some browsers reserve Ctrl+W for closing a tab. Use **Tools → Send Ctrl+W** or **Send Ctrl+U** if the browser takes the shortcut.
+  Tab and Escape go to the terminal when it has focus. In **Tools**, use the left and right arrow keys to change categories. Press Tab to reach the actions or Escape to close Tools.
+  To send F6 to the terminal, open **Tools → Terminal → Key combinations** and select **F6**.
+  If the browser takes a shortcut such as Ctrl+W, open the same row. Select **Ctrl**, focus the terminal, then press W.
   Ctrl+C copies selected terminal text. Without a selection, it interrupts the program. You can also use Cmd+C or Ctrl+Shift+C to copy a selection.
   Use Cmd+V on Mac or Ctrl+V on other platforms to paste. Ctrl+Shift+V also pastes. Multiline paste uses the same confirmation as the menu.
   If clipboard access is unavailable, use **Copy text** or the **Paste** dialog. In **Copy text**, select the first and last lines of a range, then copy the selection. Search fields and dialogs keep their normal shortcuts.
-- **Typing on a phone.** Tap the terminal to show the keyboard. The key row has Esc, ^C, Enter, modifiers, and Tab. Tap **⋯** for extra keys. Tap a modifier to apply it to the next key, or hold it while you tap another key. For arrows, drag from the center of the joystick. Hold to repeat. The keyboard button beside it hides or shows the keyboard.
+- **Typing on a phone.** Tap the terminal to show the keyboard. The key row has Esc, Control, Option, Shift, and Return. Tap the **Key combinations** icon to open the keyboard and show navigation keys and modifiers. Tap **Hide extra keys** to return to the main row. Use the phone keyboard for punctuation and for Return while extra keys are open. For paste, open **Tools → Clipboard**. Choose **⌃ Control**, **⌥ Option (Alt)**, **⇧ Shift**, or **⌘ Command (Meta)**, then type on your keyboard. The modifiers clear after one key. For arrows, drag from the center of the joystick. Hold to repeat. The keyboard button beside it hides or shows the keyboard.
 - **Find in this pane.** Open **Tools → Find in this pane**. Enter exact, case-sensitive text and use **Next** or **Previous**.
   The dialog names the pane and shows which rows it searched. It uses output retained in this browser, not the entire server history.
   Select **Search older rows** for earlier output. New output freezes the displayed matches. Select **Restart at newest rows** to search the new output.
@@ -501,7 +502,7 @@ that still needs to be resolved waits for local Rex at startup.
   Typing, reading the prompt, or dismissing a notification does not resolve a blocked status. Rex must report that it changed.
   The bridge reads current program status after startup and reconnect. While status is pending or incomplete, the [attention list](../assets/screenshots/attention.png) says so. This check does not replay sounds or notifications.
   Use **Settings → Notifications** for live alert sound and browser notifications.
-- **[Tools](../assets/screenshots/menu.png)** contains copy, paste, reset, fit, and optional file transfer.
+- **[Tools](../assets/screenshots/menu.png)** has **Clipboard**, **Files**, and **Terminal** tabs. **Find in this pane** and **Settings** are available from every tab.
 - **[Settings](../assets/screenshots/settings.png).** Open Settings from the sidebar or **Tools**. Under Workspace, select the view and text size. On tablet and desktop, use Layout to select one pane at a time. Select **Follow Rex** to use the Rex theme, or choose a preset such as [Merino Light](../assets/screenshots/desktop-light.png).
   Use Notifications for alert sounds and browser notifications. Terminal contains input, sizing, focus, and renderer controls. **Wheel speed** offers Slow (the default), Normal, and Fast for scrolling through terminal history in either renderer. Programs that handle wheel input use the renderer's normal mouse behavior.
   Under Connection, set **Host alias** to distinguish machines in the workspace header and browser title.
@@ -527,7 +528,7 @@ that still needs to be resolved waits for local Rex at startup.
 
 ## 10. File transfer (off by default)
 
-Open the target pane first. In **Tools**, select **Download a file…** to browse from its folder, or **Upload files…** to choose files on your device. These actions require write access and the corresponding server options.
+Open the target pane first. In **Tools → Files**, select **Download a file…** to browse from its folder, or **Upload files…** to choose files on your device. These actions require write access and the corresponding server options.
 
 `--enable-file-transfer` (added to `rweb tailscale` or `rweb ssh`) lets the page download any file your
 user can read (through Rex; the picker accepts POSIX paths and Windows drive paths `C:\...` and refuses

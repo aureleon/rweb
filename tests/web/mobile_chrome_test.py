@@ -34,7 +34,7 @@ class MobileChromeTest(fixture.WorkspaceFixture):
         expect(self.loc('#term')).to_contain_text('git status')
         expect(self.loc('#ph-host')).to_have_text('studio')
         expect(self.loc('#ph-ses')).to_have_text('Workbench')
-        expect(self.loc('.phone-context')).not_to_contain_text('Editor and Watcher tools')
+        expect(self.loc('#ph-title .terminal-context')).not_to_contain_text('Editor and Watcher tools')
         expect(self.loc('#dot')).to_be_hidden()
         phone_status = self.loc('#ph-tab + #ph-status')
         expect(phone_status).to_have_count(1)
