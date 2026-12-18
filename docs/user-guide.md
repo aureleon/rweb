@@ -441,7 +441,7 @@ Use a unique name for each configured host (up to 16 additional hosts). For a sa
   coding agent) a drag scrolls inside that program, as a mouse wheel would.
 - **Size.** Rex owns the terminal's size, and every client shares it. On a touch screen the page asks Rex
   to fit the terminal to your screen ("Fit Rex to this screen" in Settings); elsewhere it shrinks the
-  text to fit instead. **+/−** in Settings changes the text size.
+  text to fit instead. **+/−** in Settings changes the text size. Use **Wheel speed** in Settings to adjust the mouse-wheel scrollback speed.
 - **Waiting-for-input alerts.** Across all sessions (including background terminals), rweb listens for
   Rex's program-status `blocked` / `error` updates (OSC 7501, including permission/question/auth
   details), terminal notifications (OSC 9 / OSC 777), and terminal bells. Waiting terminals get an
