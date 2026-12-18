@@ -92,7 +92,24 @@ pub const Payload = struct {
     pub const Clipboard = struct { data: ?[]const u8 = null };
     pub const Title = struct { title: ?[]const u8 = null };
     pub const Pwd = struct { pwd: ?[]const u8 = null };
-    pub const ProgramStatus = struct { records: ?[]const struct { state: ?[]const u8 = null, kind: ?[]const u8 = null, msg: ?[]const u8 = null, title: ?[]const u8 = null, progress: ?i64 = null } = null };
+    pub const StatusRecord = struct { state: ?[]const u8 = null, kind: ?[]const u8 = null, msg: ?[]const u8 = null, title: ?[]const u8 = null, progress: ?i64 = null };
+    pub const ProgramStatus = struct {
+        records: ?[]const StatusRecord = null,
+
+        pub fn primary(status: ProgramStatus) ?StatusRecord {
+            var result: ?StatusRecord = null;
+            var best: u8 = 0;
+            for (status.records orelse &.{}) |rec| {
+                const st = rec.state orelse continue;
+                const rank: u8 = if (std.mem.eql(u8, st, "error")) 4 else if (std.mem.eql(u8, st, "blocked")) 3 else if (std.mem.eql(u8, st, "working")) 2 else if (std.mem.eql(u8, st, "done")) 1 else 0;
+                if (rank >= best and rank > 0) {
+                    result = rec;
+                    best = rank;
+                }
+            }
+            return result;
+        }
+    };
     pub const Ports = struct { ports: ?[]const struct { port: ?i64 = null } = null };
     pub const Ownership = struct { blocks: []const BlockOwner };
 };
@@ -488,6 +505,10 @@ pub const Api = struct {
     /// listening ports. Each piece is optional; a piece Rex can't give is left out.
     pub const TermInfo = struct { state: ?[]const u8 = null, status_kind: ?[]const u8 = null, status_msg: ?[]const u8 = null, progress: ?i64 = null, title: ?[]const u8 = null, pwd: ?[]const u8 = null, program: ?[]const u8 = null, exit_code: ?i64 = null, ports: []const u16 = &.{} };
 
+    pub fn programStatus(a: *Api, sid: []const u8, bid: []const u8, timeout_ms: u32) Error!Owned(Payload.ProgramStatus) {
+        return a.callTyped(Payload.ProgramStatus, "com.superlogical.terminal.program_status", .{ .session_id = sid, .block_id = bid, .args = no_args }, timeout_ms);
+    }
+
     /// Every piece is a separate call, each with the quick timeout; a piece Rex refuses, does not
     /// answer in time or answers in another shape is left out. Cancellation and running out of
     /// memory end it.
@@ -518,21 +539,14 @@ pub const Api = struct {
                 if (info.pwd == null) info.pwd = try dupeOpt(al, fg.cwd);
             }
         } else |e| try passThrough(e);
-        if (a.callTyped(Payload.ProgramStatus, "com.superlogical.terminal.program_status", body, t)) |r| {
+        if (a.programStatus(sid, bid, t)) |r| {
             var res = r;
             defer res.deinit();
-            // The most urgent record wins: error, then blocked, then working, then done.
-            var best: u8 = 0;
-            for (res.value.records orelse &.{}) |rec| {
-                const st = rec.state orelse continue;
-                const rank: u8 = if (std.mem.eql(u8, st, "error")) 4 else if (std.mem.eql(u8, st, "blocked")) 3 else if (std.mem.eql(u8, st, "working")) 2 else if (std.mem.eql(u8, st, "done")) 1 else 0;
-                if (rank >= best and rank > 0) {
-                    best = rank;
-                    info.state = try dupeOpt(al, st);
-                    info.status_kind = if (std.mem.eql(u8, st, "blocked")) try dupeOpt(al, rec.kind) else null;
-                    info.status_msg = try dupeOpt(al, rec.msg orelse rec.title);
-                    info.progress = rec.progress;
-                }
+            if (res.value.primary()) |rec| {
+                info.state = try dupeOpt(al, rec.state);
+                info.status_kind = if (std.mem.eql(u8, rec.state.?, "blocked")) try dupeOpt(al, rec.kind) else null;
+                info.status_msg = try dupeOpt(al, rec.msg orelse rec.title);
+                info.progress = rec.progress;
             }
         } else |e| try passThrough(e);
         if (a.callTyped(Payload.Ports, "com.superlogical.terminal.ports", body, t)) |r| {

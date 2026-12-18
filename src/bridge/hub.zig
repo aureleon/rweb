@@ -52,7 +52,7 @@ pub const Config = struct {
 };
 
 /// What a queued frame is, so that stale ones are replaced instead of piling up.
-pub const Kind = enum { live, reply, copy, alert, opened, theme, redraw, mode, rex, tree, closed, exited };
+pub const Kind = enum { live, reply, copy, alert, attention, opened, theme, redraw, mode, rex, tree, closed, exited };
 
 pub const Frame = struct {
     binary: bool,
@@ -190,7 +190,7 @@ pub const Viewer = struct {
                         assert(v.alert_frames >= 1);
                         v.alert_frames -= 1;
                     },
-                    .opened, .theme, .redraw, .mode, .rex, .tree, .closed, .exited => {},
+                    .opened, .theme, .redraw, .mode, .rex, .tree, .attention, .closed, .exited => {},
                 }
                 if (v.head == v.frames.items.len) {
                     v.frames.clearRetainingCapacity();
@@ -254,6 +254,14 @@ pub const Viewer = struct {
         if (v.closed) return gpa.free(copy);
         switch (kind) {
             // Latest value wins: the first queued copy takes the new value, any later copy goes.
+            .attention => {
+                // Append the replacement after the tree that names its panes.
+                for (v.frames.items[v.head..], v.head..) |f, i| if (f.kind == .attention) {
+                    f.deinit(gpa);
+                    _ = v.frames.orderedRemove(i);
+                    break;
+                };
+            },
             .mode, .rex, .theme, .tree, .exited => {
                 var placed = false;
                 var w: usize = v.head;
@@ -461,7 +469,7 @@ pub const Viewer = struct {
         var w: usize = 0;
         for (v.frames.items[v.head..]) |f| switch (f.kind) {
             .live, .redraw, .opened, .theme => f.deinit(gpa), // a redraw brings the current theme
-            .reply, .copy, .alert, .mode, .rex, .tree, .closed, .exited => {
+            .reply, .copy, .alert, .mode, .rex, .tree, .attention, .closed, .exited => {
                 v.frames.items[w] = f;
                 w += 1;
             },
@@ -666,10 +674,32 @@ pub const Hub = struct {
     seen_generation: u32 = 0,
     /// Per-terminal alert cooldowns and active alert state (guarded by `mu`).
     alerts: alert.Tracker = .{},
+    // Shared across viewers. Only the supervisor reads status from Rex.
+    status_panes: std.ArrayList(StatusPane) = .empty,
+    status_truncated: bool = false,
+    status_tree_retry_ms: i64 = no_status_due,
+    status_after_ms: i64 = 0,
 
     supervisor: ?Io.Future(void) = null,
     /// Rounds of the supervisor's loop, for tests of how often it wakes.
     supervisor_rounds: std.atomic.Value(u64) = .init(0),
+
+    const StatusPane = struct {
+        ids: [2 * protocol.max_id_bytes]u8 = undefined,
+        slen: usize,
+        blen: usize,
+        due_ms: i64 = 0,
+        confirmed: bool = false,
+        status: alert.Status = .{},
+
+        fn session(p: *const StatusPane) []const u8 {
+            return p.ids[0..p.slen];
+        }
+        fn block(p: *const StatusPane) []const u8 {
+            return p.ids[p.slen..][0..p.blen];
+        }
+    };
+    const no_status_due = std.math.maxInt(i64);
 
     const Known = struct {
         arena: std.heap.ArenaAllocator,
@@ -688,6 +718,7 @@ pub const Hub = struct {
             var ai = h.attached.keyIterator();
             while (ai.next()) |k| gpa.free(k.*);
             h.attached.deinit(gpa);
+            h.status_panes.deinit(gpa);
             if (h.tree) |t| t.release(gpa);
             if (h.known) |*k| k.arena.deinit();
             h.xfers.deinit();
@@ -726,6 +757,7 @@ pub const Hub = struct {
         if (h.known) |*k| k.arena.deinit();
         if (h.update) |u| h.gpa.free(u);
         h.alerts.deinit(h.gpa);
+        h.status_panes.deinit(h.gpa);
         h.xfers.deinit();
         h.gpa.destroy(h);
     }
@@ -736,8 +768,8 @@ pub const Hub = struct {
         const v = try h.gpa.create(Viewer);
         errdefer h.gpa.destroy(v);
         v.* = .{ .hub = h, .history_lines = h.cfg.history_lines, .observe = h.cfg.observe_only };
-        // Room for the mode, the tree and the slot kept for a `closed`.
-        try v.frames.ensureTotalCapacity(h.gpa, 3);
+        // Mode, tree, attention, and the slot kept for a `closed`.
+        try v.frames.ensureTotalCapacity(h.gpa, 4);
         errdefer v.frames.deinit(h.gpa);
         h.mu.lockUncancelable(h.io);
         defer h.mu.unlock(h.io);
@@ -745,6 +777,8 @@ pub const Hub = struct {
         // connection whose first frame is anything else. A viewer it cannot be made for is not added.
         const mode = try h.modeJson(v.observe);
         errdefer h.gpa.free(mode);
+        const attention = try h.attentionJsonLocked();
+        errdefer h.gpa.free(attention);
         try h.viewers.append(h.gpa, v);
         h.next_viewer_id += 1;
         v.id = h.next_viewer_id;
@@ -753,6 +787,7 @@ pub const Hub = struct {
             v.push(.tree, t.bytes);
             v.tree_gen = h.tree_gen;
         }
+        v.pushOwned(.attention, attention);
         return v;
     }
 
@@ -1982,6 +2017,7 @@ pub const Hub = struct {
         var out: std.ArrayList(Ses) = .empty;
         var live_sessions: std.StringHashMapUnmanaged(void) = .empty;
         var known: Known = .{ .arena = std.heap.ArenaAllocator.init(gpa) };
+        var incomplete_tree = false;
         var keep_known = false;
         defer if (!keep_known) known.arena.deinit();
         const ka = known.arena.allocator();
@@ -1997,6 +2033,7 @@ pub const Hub = struct {
                 var blocks = api.blocks(s.session_id) catch {
                     // A session that just went away, or one that failed to answer: keep its
                     // terminals until a tree says which blocks it has.
+                    incomplete_tree = true;
                     try known.keys.put(ka, try ka.print("{s}|*", .{s.session_id}), {});
                     continue;
                 };
@@ -2046,6 +2083,11 @@ pub const Hub = struct {
         shared.?.* = .{ .bytes = text };
         h.mu.lockUncancelable(h.io);
         defer h.mu.unlock(h.io);
+        var pane_count: usize = 0;
+        for (out.items) |s| pane_count += s.blocks.len;
+        try h.status_panes.ensureTotalCapacity(gpa, @min(alert.max_tracked_terminals, h.status_panes.items.len + pane_count));
+        const was_pending = h.statusPendingLocked();
+        h.status_tree_retry_ms = if (incomplete_tree) std.Io.Clock.awake.now(h.io).toMilliseconds() + 30_000 else no_status_due;
         const changed = h.tree == null or !std.mem.eql(u8, h.tree.?.bytes, text);
         if (changed) {
             if (h.tree) |old| old.release(gpa);
@@ -2068,6 +2110,33 @@ pub const Hub = struct {
             }
         }
         h.alerts.prune(gpa, &h.known.?.keys);
+        var attention_changed = false;
+        var i = h.status_panes.items.len;
+        while (i > 0) {
+            i -= 1;
+            const p = &h.status_panes.items[i];
+            if (h.knownTerminalLocked(p.session(), p.block())) continue;
+            attention_changed = attention_changed or p.status.kind != .clear;
+            _ = h.status_panes.swapRemove(i);
+        }
+        var truncated = false;
+        panes: for (out.items) |s| for (s.blocks) |b| {
+            if (h.statusPaneLocked(s.id, b.id) != null) continue;
+            if (h.status_panes.items.len >= alert.max_tracked_terminals) {
+                truncated = true;
+                break :panes;
+            }
+            if (s.id.len > protocol.max_id_bytes or b.id.len > protocol.max_id_bytes) {
+                truncated = true;
+                continue;
+            }
+            const p = h.status_panes.addOneAssumeCapacity();
+            p.* = .{ .slen = s.id.len, .blen = b.id.len };
+            @memcpy(p.ids[0..s.id.len], s.id);
+            @memcpy(p.ids[s.id.len..][0..b.id.len], b.id);
+        };
+        attention_changed = attention_changed or truncated != h.status_truncated;
+        h.status_truncated = truncated;
         h.tree_dirty = false;
         if (changed) {
             for (h.viewers.items) |v| {
@@ -2078,6 +2147,7 @@ pub const Hub = struct {
                 v.mu.unlock(h.io);
             }
         }
+        if (attention_changed or was_pending != h.statusPendingLocked()) h.broadcastAttentionLocked();
     }
 
     /// The tree, for a viewer that asks: only if it does not have the current one queued or sent
@@ -2133,15 +2203,22 @@ pub const Hub = struct {
             var next: i64 = h.restartEnded() orelse std.math.maxInt(i64);
             const now = std.Io.Clock.awake.now(h.io).toMilliseconds();
             h.mu.lockUncancelable(h.io);
-            const dirty = h.tree_dirty;
+            const retry_tree = h.status_tree_retry_ms <= now;
+            if (retry_tree) h.status_tree_retry_ms = now + 30_000;
+            next = @min(next, h.status_tree_retry_ms);
+            const dirty = h.tree_dirty or retry_tree;
             h.mu.unlock(h.io);
             // Not connected: the `connected` event that follows marks the tree dirty again.
             if (dirty and h.ctl.isConnected()) {
                 if (now - last_tree_ms >= tree_gap_ms) {
                     last_tree_ms = now;
                     h.refreshTree() catch |e| log.debug("tree: {t}", .{e});
+                    h.mu.lockUncancelable(h.io);
+                    next = @min(next, h.status_tree_retry_ms);
+                    h.mu.unlock(h.io);
                 } else next = @min(next, last_tree_ms + tree_gap_ms);
             }
+            if (h.ctl.isConnected()) next = @min(next, h.readDueStatus(now));
             wait_ms = if (next == std.math.maxInt(i64)) supervisor_idle_ms else next - std.Io.Clock.awake.now(h.io).toMilliseconds();
         }
     }
@@ -2158,6 +2235,7 @@ pub const Hub = struct {
         h.rex_up = up;
         const text = if (up) "{\"t\":\"rex\",\"up\":true}" else "{\"t\":\"rex\",\"up\":false}";
         for (h.viewers.items) |v| v.push(.rex, text);
+        if (!up) h.broadcastAttentionLocked();
     }
 
     fn onEvent(h: *Hub, e: rex.control.Event) void {
@@ -2198,7 +2276,99 @@ pub const Hub = struct {
         h.mu.lockUncancelable(h.io);
         defer h.mu.unlock(h.io);
         h.alerts.clearAll(h.gpa);
+        h.status_tree_retry_ms = std.Io.Clock.awake.now(h.io).toMilliseconds() + 30_000;
+        for (h.status_panes.items) |*p| {
+            p.due_ms = 0;
+            p.confirmed = false;
+            p.status = .{};
+        }
+        h.broadcastAttentionLocked();
         for (h.viewers.items) |v| if (!v.pane) v.pushAlert(0, true, "{\"t\":\"alert\",\"kind\":\"reset\"}");
+    }
+
+    fn statusPaneLocked(h: *Hub, sid: []const u8, bid: []const u8) ?*StatusPane {
+        for (h.status_panes.items) |*p| {
+            if (std.mem.eql(u8, p.session(), sid) and std.mem.eql(u8, p.block(), bid)) return p;
+        }
+        return null;
+    }
+
+    fn statusPendingLocked(h: *Hub) bool {
+        if (!h.rex_up or h.status_tree_retry_ms != no_status_due) return true;
+        for (h.status_panes.items) |*p| if (!p.confirmed) return true;
+        return false;
+    }
+
+    fn attentionJsonLocked(h: *Hub) ![]u8 {
+        var items: [alert.max_tracked_terminals]alert.Parsed = undefined;
+        var n: usize = 0;
+        for (h.status_panes.items) |*p| {
+            const s = &p.status;
+            if (s.kind == .clear) continue;
+            items[n] = .{ .session = p.session(), .block = p.block(), .kind = s.kind, .detail = s.detail, .msg = if (s.len > 0) s.bytes[0..s.len] else null };
+            n += 1;
+        }
+        return std.json.Stringify.valueAlloc(h.gpa, .{ .t = "attention", .items = items[0..n], .truncated = h.status_truncated, .pending = h.statusPendingLocked() }, .{ .emit_null_optional_fields = false });
+    }
+
+    fn broadcastAttentionLocked(h: *Hub) void {
+        if (h.viewers.items.len == 0) return;
+        const text = h.attentionJsonLocked() catch return;
+        defer h.gpa.free(text);
+        for (h.viewers.items) |v| if (!v.pane) v.push(.attention, text);
+    }
+
+    // At most one call per supervisor round, shared across all viewers and paced even
+    // during an event storm. Idle panes are not polled after a successful read.
+    fn readDueStatus(h: *Hub, now: i64) i64 {
+        h.mu.lockUncancelable(h.io);
+        var due: i64 = no_status_due;
+        var pick: ?*StatusPane = null;
+        for (h.status_panes.items) |*p| if (p.due_ms < due) {
+            due = p.due_ms;
+            pick = p;
+        };
+        due = @max(due, h.status_after_ms);
+        if (due > now or pick == null) {
+            h.mu.unlock(h.io);
+            return due;
+        }
+        const job = pick.?.*;
+        pick.?.due_ms = no_status_due;
+        h.mu.unlock(h.io);
+
+        const result = h.readStatus(job.session(), job.block());
+        const finished = std.Io.Clock.awake.now(h.io).toMilliseconds();
+        h.mu.lockUncancelable(h.io);
+        defer h.mu.unlock(h.io);
+        h.status_after_ms = finished + 100;
+        if (h.statusPaneLocked(job.session(), job.block())) |p| {
+            // A reset or a new pane with the same ID needs its own read.
+            if (p.due_ms != no_status_due) return h.status_after_ms;
+            const was_pending = h.statusPendingLocked();
+            var changed = false;
+            if (result) |status| {
+                changed = !std.meta.eql(p.status, status);
+                p.status = status;
+                p.confirmed = true;
+            } else |_| {
+                p.confirmed = false;
+                p.due_ms = finished + 30_000;
+            }
+            if (changed or was_pending != h.statusPendingLocked()) h.broadcastAttentionLocked();
+        }
+        return h.status_after_ms;
+    }
+
+    fn readStatus(h: *Hub, sid: []const u8, bid: []const u8) !alert.Status {
+        var api = Api.init(h.gpa, h.ctl);
+        defer api.deinit();
+        var res = try api.programStatus(sid, bid, 500);
+        defer res.deinit();
+        const records = res.value.records orelse return error.BadShape;
+        for (records) |r| if (r.state == null or r.state.?.len == 0) return error.BadShape;
+        const rec = res.value.primary() orelse return .{};
+        return alert.Status.init(h.gpa, rec.state.?, rec.kind, rec.msg orelse rec.title);
     }
 
     fn knownTerminalLocked(h: *Hub, sid: []const u8, bid: []const u8) bool {
@@ -2225,26 +2395,26 @@ pub const Hub = struct {
         defer parsed.deinit();
         const now = std.Io.Clock.awake.now(h.io).toMilliseconds();
         h.mu.lockUncancelable(h.io);
-        if (!h.knownTerminalLocked(parsed.value.session, parsed.value.block)) {
-            h.mu.unlock(h.io);
-            return;
+        defer h.mu.unlock(h.io);
+        if (!h.knownTerminalLocked(parsed.value.session, parsed.value.block)) return;
+        // A change/removal concerns one record. Another record can still be blocked.
+        // Reconcile even when the live toast hits its cooldown.
+        switch (parsed.value.kind) {
+            .blocked, .@"error", .clear => if (h.statusPaneLocked(parsed.value.session, parsed.value.block)) |p| {
+                const was_pending = h.statusPendingLocked();
+                p.confirmed = false;
+                p.due_ms = @min(now, p.due_ms);
+                if (!was_pending) h.broadcastAttentionLocked();
+            },
+            .bell, .notify => {},
         }
-        const allow = h.alerts.allow(h.gpa, parsed.value, now) catch {
-            h.mu.unlock(h.io);
-            return;
-        };
-        if (!allow or h.viewers.items.len == 0) {
-            h.mu.unlock(h.io);
-            return;
-        }
-        h.mu.unlock(h.io);
+        const allow = h.alerts.allow(h.gpa, parsed.value, now) catch return;
+        if (!allow or h.viewers.items.len == 0) return;
 
         const text = alert.formatJson(h.gpa, parsed.value) catch return;
         defer h.gpa.free(text);
         const key_hash = alertKeyHash(parsed.value.session, parsed.value.block);
         const is_clear = parsed.value.kind == .clear;
-        h.mu.lockUncancelable(h.io);
-        defer h.mu.unlock(h.io);
         for (h.viewers.items) |v| if (!v.pane) v.pushAlert(key_hash, is_clear, text);
     }
 
@@ -3418,15 +3588,19 @@ test "hub: a viewer that already has the current tree is not sent another copy" 
     (try waitFrame(v, isTree)).?.deinit(testing.allocator);
     hs.hub.handle(v, .{ .tree = {} });
     v.mu.lockUncancelable(testing.io);
-    const queued = v.frames.items.len - v.head;
+    for (v.frames.items[v.head..]) |f| if (f.kind == .tree) {
+        v.mu.unlock(testing.io);
+        return error.DuplicateTree;
+    };
     v.mu.unlock(testing.io);
-    try testing.expectEqual(@as(usize, 0), queued);
     // An unchanged refresh skips broadcasting a duplicate tree (L6).
     try hs.hub.refreshTree();
     v.mu.lockUncancelable(testing.io);
-    const after_same = v.frames.items.len - v.head;
+    for (v.frames.items[v.head..]) |f| if (f.kind == .tree) {
+        v.mu.unlock(testing.io);
+        return error.DuplicateTree;
+    };
     v.mu.unlock(testing.io);
-    try testing.expectEqual(@as(usize, 0), after_same);
     // Once the tree changes, viewers receive the new tree once.
     _ = try hs.f.createSession("rweb-test-tree-change");
     try hs.hub.refreshTree();
@@ -4049,6 +4223,92 @@ test "hub: the tree carries each window's panes in Rex's order, and leaves the w
         try testing.expect(std.mem.indexOf(u8, tree, hs.block_id) != null);
         try testing.expect(std.mem.indexOf(u8, tree, "\"windows\":null") != null);
     }
+}
+
+fn expectAttention(v: *Viewer, expected: []const u8, pending: bool) !void {
+    const end = Io.Clock.awake.now(testing.io).toMilliseconds() + 3_000;
+    while (Io.Clock.awake.now(testing.io).toMilliseconds() < end) {
+        const f = (try v.next(50)) orelse continue;
+        defer f.deinit(testing.allocator);
+        if (f.kind == .attention and std.mem.indexOf(u8, f.data, expected) != null and
+            std.mem.indexOf(u8, f.data, if (pending) "\"pending\":true" else "\"pending\":false") != null) return;
+    }
+    return error.AttentionTimeout;
+}
+
+test "hub: attention stays pending until the first read confirms an idle pane" {
+    const a = testing.allocator;
+    const io = testing.io;
+    const f = try fake.Fake.startLoopback(a, io);
+    defer f.deinit();
+    _ = try f.createSession("rweb-test-attention-idle");
+    f.holdNext("com.superlogical.terminal.program_status");
+    const ctl = try Control.open(a, io, .{ .connector = f.loopbackConnector() });
+    defer ctl.close();
+    const h = try Hub.open(a, io, ctl, .{});
+    defer h.close();
+    defer f.releaseHeld();
+    try f.waitHeld(3_000);
+    const v = try h.addViewer();
+    defer h.removeViewer(v);
+    try expectAttention(v, "\"items\":[]", true);
+    f.releaseHeld();
+    try expectAttention(v, "\"items\":[]", false);
+}
+
+test "hub: attention hydrates without viewers and reconciles all records after removal and reconnect" {
+    const a = testing.allocator;
+    const io = testing.io;
+    const f = try fake.Fake.startLoopback(a, io);
+    defer f.deinit();
+    const made = try f.createSession("rweb-test-attention");
+    f.mu.lockUncancelable(io);
+    f.status_payload = "{\"records\":[{\"state\":\"error\",\"title\":\"Failed\"},{\"state\":\"blocked\",\"kind\":\"permission\",\"msg\":\"Allow?\"}]}";
+    f.mu.unlock(io);
+    const ctl = try Control.open(a, io, .{ .connector = f.loopbackConnector() });
+    defer ctl.close();
+    const h = try Hub.open(a, io, ctl, .{});
+    defer h.close();
+    try f.waitUntil({}, struct {
+        fn ok(s: *const fake.Fake, _: void) bool {
+            return s.status_reads > 0;
+        }
+    }.ok, 3_000);
+    const v = try h.addViewer();
+    defer h.removeViewer(v);
+    try expectAttention(v, "\"kind\":\"error\"", false);
+    {
+        const second = try h.addViewer();
+        defer h.removeViewer(second);
+        try expectAttention(second, "\"msg\":\"Failed\"", false);
+        try h.refreshTree();
+        f.mu.lockUncancelable(io);
+        const reads = f.status_reads;
+        f.mu.unlock(io);
+        try testing.expectEqual(@as(usize, 1), reads);
+    }
+    const removed = try std.json.Stringify.valueAlloc(a, .{ .type = "session_event", .payload = .{ .session_id = made.session_id, .event = .{ .type = "block_event", .payload = .{ .block_id = made.block_id, .name = "program_status_removed", .payload = .{ .ids = .{"one"} } } } } }, .{});
+    defer a.free(removed);
+    f.mu.lockUncancelable(io);
+    f.status_payload = "{\"records\":[{\"state\":\"blocked\",\"kind\":\"permission\",\"msg\":\"Allow?\"}]}";
+    f.mu.unlock(io);
+    f.broadcastEvent(removed);
+    try expectAttention(v, "\"detail\":\"permission\"", false);
+    f.mu.lockUncancelable(io);
+    f.status_payload = "{}";
+    f.mu.unlock(io);
+    f.broadcastEvent(removed);
+    try expectAttention(v, "\"kind\":\"blocked\"", true);
+    f.mu.lockUncancelable(io);
+    f.status_payload = "{\"records\":[{\"state\":\"error\",\"msg\":\"Missed while offline\"}]}";
+    f.mu.unlock(io);
+    f.dropControlConnections();
+    try expectAttention(v, "Missed while offline", false);
+    f.mu.lockUncancelable(io);
+    f.status_payload = "{\"records\":[]}";
+    f.mu.unlock(io);
+    f.broadcastEvent(removed);
+    try expectAttention(v, "\"items\":[]", false);
 }
 
 fn isAlert(data: []const u8, binary: bool) bool {

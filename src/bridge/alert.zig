@@ -205,6 +205,30 @@ pub fn formatJson(gpa: Allocator, p: Parsed) Allocator.Error![]u8 {
     }, .{ .emit_null_optional_fields = false });
 }
 
+/// The current program status for one pane. A bell has no effect on this state.
+pub const Status = struct {
+    kind: Kind = .clear,
+    detail: ?Detail = null,
+    bytes: [max_text_bytes]u8 = @splat(0),
+    len: u8 = 0,
+
+    pub fn init(al: Allocator, state: []const u8, detail: ?[]const u8, msg: ?[]const u8) Allocator.Error!Status {
+        var s: Status = .{};
+        if (std.mem.eql(u8, state, "blocked")) {
+            s.kind = .blocked;
+            s.detail = parseDetail(detail);
+        } else if (std.mem.eql(u8, state, "error")) {
+            s.kind = .@"error";
+        } else return s;
+        if (msg) |raw| if (try cleanText(al, raw, max_text_bytes)) |text| {
+            defer al.free(text);
+            @memcpy(s.bytes[0..text.len], text);
+            s.len = @intCast(text.len);
+        };
+        return s;
+    }
+};
+
 /// Bounded per-terminal rate limiter and hub-wide alert budget for outgoing browser alerts.
 /// Keeps at most `max_tracked_terminals` entries; evicts cleared and transient entries before
 /// active blocked/error entries when full.
@@ -348,6 +372,20 @@ pub const Tracker = struct {
 // ---- tests ----
 
 const testing = std.testing;
+
+test "current status sanitizes reason text and releases each allocation" {
+    try testing.checkAllAllocationFailures(testing.allocator, struct {
+        fn run(al: Allocator) !void {
+            const s = try Status.init(al, "blocked", "auth", "\x1b Sign\n in? \u{202e}");
+            try testing.expectEqual(Kind.blocked, s.kind);
+            try testing.expectEqual(Detail.auth, s.detail.?);
+            try testing.expectEqualStrings("Sign in?", s.bytes[0..s.len]);
+            const idle = try Status.init(al, "working", "auth", "stale");
+            try testing.expectEqual(Kind.clear, idle.kind);
+            try testing.expectEqual(0, idle.len);
+        }
+    }.run, .{});
+}
 
 test "parse: program_status_changed blocked with kind and sanitization" {
     const raw =
