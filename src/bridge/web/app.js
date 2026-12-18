@@ -547,8 +547,19 @@ new ResizeObserver(() => { renderSplit(); layout(); }).observe($('stage'));
 function followViewport() {
   const vv = window.visualViewport;
   if (vv && vv.scale !== 1) return;  // let the browser pan the magnified page
-  document.documentElement.style.setProperty('--vh', (vv ? Math.round(vv.height) : innerHeight) + 'px');
-  if (vv) scrollTo(0, 0);
+  const root = document.documentElement, height = vv ? Math.round(vv.height) : innerHeight;
+  root.style.setProperty('--vh', height + 'px');
+  if (!vv) return;
+  root.style.setProperty('--viewport-bottom', Math.max(0, innerHeight - vv.offsetTop - height) + 'px');
+  const field = document.activeElement, settings = $('settings-body');
+  if (root.dataset.view === 'phone' && field instanceof HTMLInputElement && settings.contains(field)) {
+    // The keyboard shrinks the sheet. Bring the focused field back into its own scroller.
+    const bounds = field.getBoundingClientRect(), area = settings.getBoundingClientRect();
+    if (bounds.bottom > area.bottom) settings.scrollTop += bounds.bottom - area.bottom + 8;
+    else if (bounds.top < area.top) settings.scrollTop += bounds.top - area.top - 8;
+    return;
+  }
+  scrollTo(0, 0);
 }
 if (window.visualViewport) { visualViewport.addEventListener('resize', followViewport); visualViewport.addEventListener('scroll', followViewport); }
 followViewport();
