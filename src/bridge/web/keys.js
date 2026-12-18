@@ -247,6 +247,16 @@
     return null;
   }
 
+  // A pasted clipboard image has no name of its own (and the upload asks for one): give it one that
+  // says what it is and when it was pasted, so repeated pastes never overwrite each other.
+  const CLIP_IMG_EXT = {'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'image/bmp': 'bmp', 'image/svg+xml': 'svg'};
+  function clipboardImageName(date, mime) {
+    const d = date || new Date();
+    const p = n => String(n).padStart(2, '0');
+    const ext = Object.prototype.hasOwnProperty.call(CLIP_IMG_EXT, mime) ? CLIP_IMG_EXT[mime] : 'png';
+    return `clipboard-${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.${ext}`;
+  }
+
   // What the "paste several lines?" question shows: up to `max` characters (matching the 32 KB
   // paste cap by default so the entire paste is inspectable), how many lines the whole text has,
   // and whether it was cut. Normalizes CR/CRLF to LF visually so carriage returns cannot hide lines.
@@ -1128,7 +1138,7 @@
   }
   function rexZoom(w) { return (w && (w.zoomed || w.tiled_zoomed)) || null; }
 
-  const api = {KEY_TAP_SLOP, isKeyTap, mergeKeyMods, REX_THEMES, THEME_MODES, THEME_LABELS, normalizeThemeMode, nextThemeMode, parseHexRgb, deriveRexChrome, ALERT_COOLDOWN_MS, cleanAlertText, alertKey, detailLabel, alertSummary, alertCooldownOk, pageTitle, shouldFireAlert, isWinPath, isRootPath, joinPath, parentOf, shortDirPath, shortPwd, isJumpPath, linkStep, LINK_START, waitText, looksLikeRweb, tokenModeFrom, tokenModeFromPath, sameTerm, keepTurning, LOGO_IDLE_MS, holdView, stillView, aboutTerm, openRefusal, openRetryDelay, OPEN_RETRY_MAX_MS, partitionUploads, uploadOnSocketClose, uploadPutOutcome, snake, modsString, keyObject, ctrlText, applyLatched, editsBetween, editBytes, lastLines, tapLine, selectedRange, selectedText, ROW_MAIN, ROW_MORE, clampFont, fitScale, stripReplies, dragMode, dragRows, scrollKeys, cleanPaste, isPasteInput, commitIsPaste, COMMIT_TYPE_MAX, utf8Length, pasteRefusal, PASTE_MAX_BYTES, MESSAGE_MAX_BYTES, pastePreview, PREVIEW_MAX_CHARS, cleanClip, copyView, COPY_MAX_LINES, pickTerm, debugOn, updateVersion, pageVersion, releaseUrl, FONT_MIN, FONT_MAX, FONT_DEFAULT, VIEW_SETTINGS, VIEW_LABELS, PHONE_MAX_SHORT, NARROW_MAX, normalizeViewSetting, nextViewSetting, viewMode, viewLayout, listOpenAtStart, phoneTabs, tabOf, tileLetter, matchesFilter, hostLabel, swipeDir, SWIPE_MIN, SWIPE_EDGE, SWIPE_MAX_MS, joyDir, joyInterval, joyCount, JOY_DEAD, JOY_DELAY_MS, JOY_UPDOWN_MS, JOY_LEFTRIGHT_MS, LEGIBLE_PX, MAX_LIVE_PANES, SPLIT_HEADER_PX, LAYOUT_SETTINGS, normalizeLayoutSetting, windowOf, splitPanes, floatingLayers, fontFor, paneBox, splitDecision, paneToward, rexZoom, phoneTermStep, splitSideRects, splitSides, borderBox, dragRatio, windowGrid, paneRects, paneSizeRequests, dropZone, dropHighlightBox, tabReorderTarget, LAYER_MIN_SPAN, clampLayerBounds, moveLayerBounds, resizeLayerBounds, FOLLOW_TYPING_GUARD_MS, sessionFocusedBlock, followFocusDecision};
+  const api = {KEY_TAP_SLOP, isKeyTap, mergeKeyMods, REX_THEMES, THEME_MODES, THEME_LABELS, normalizeThemeMode, nextThemeMode, parseHexRgb, deriveRexChrome, ALERT_COOLDOWN_MS, cleanAlertText, alertKey, detailLabel, alertSummary, alertCooldownOk, pageTitle, shouldFireAlert, isWinPath, isRootPath, joinPath, parentOf, shortDirPath, shortPwd, isJumpPath, linkStep, LINK_START, waitText, looksLikeRweb, tokenModeFrom, tokenModeFromPath, sameTerm, keepTurning, LOGO_IDLE_MS, holdView, stillView, aboutTerm, openRefusal, openRetryDelay, OPEN_RETRY_MAX_MS, partitionUploads, uploadOnSocketClose, uploadPutOutcome, snake, modsString, keyObject, ctrlText, applyLatched, editsBetween, editBytes, lastLines, tapLine, selectedRange, selectedText, ROW_MAIN, ROW_MORE, clampFont, fitScale, stripReplies, dragMode, dragRows, scrollKeys, cleanPaste, isPasteInput, commitIsPaste, COMMIT_TYPE_MAX, clipboardImageName, utf8Length, pasteRefusal, PASTE_MAX_BYTES, MESSAGE_MAX_BYTES, pastePreview, PREVIEW_MAX_CHARS, cleanClip, copyView, COPY_MAX_LINES, pickTerm, debugOn, updateVersion, pageVersion, releaseUrl, FONT_MIN, FONT_MAX, FONT_DEFAULT, VIEW_SETTINGS, VIEW_LABELS, PHONE_MAX_SHORT, NARROW_MAX, normalizeViewSetting, nextViewSetting, viewMode, viewLayout, listOpenAtStart, phoneTabs, tabOf, tileLetter, matchesFilter, hostLabel, swipeDir, SWIPE_MIN, SWIPE_EDGE, SWIPE_MAX_MS, joyDir, joyInterval, joyCount, JOY_DEAD, JOY_DELAY_MS, JOY_UPDOWN_MS, JOY_LEFTRIGHT_MS, LEGIBLE_PX, MAX_LIVE_PANES, SPLIT_HEADER_PX, LAYOUT_SETTINGS, normalizeLayoutSetting, windowOf, splitPanes, floatingLayers, fontFor, paneBox, splitDecision, paneToward, rexZoom, phoneTermStep, splitSideRects, splitSides, borderBox, dragRatio, windowGrid, paneRects, paneSizeRequests, dropZone, dropHighlightBox, tabReorderTarget, LAYER_MIN_SPAN, clampLayerBounds, moveLayerBounds, resizeLayerBounds, FOLLOW_TYPING_GUARD_MS, sessionFocusedBlock, followFocusDecision};
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.RwebKeys = api;
 })(typeof window !== 'undefined' ? window : globalThis);

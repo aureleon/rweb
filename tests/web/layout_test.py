@@ -352,6 +352,94 @@ class LayoutTest(WorkspaceFixture):
         self.page.evaluate('() => new Promise(requestAnimationFrame)')
         return [m for m in self.main_sent if m['t'] in ('key', 'in', 'paste')]
 
+    def assert_ctrl_pair(self, letter):
+        frames = self.input_frames()
+        self.assertEqual([m['t'] for m in frames], ['key', 'key'], frames)
+        self.assertEqual([(m['key']['key'], m['key']['mods'], m['key']['action'], m['key']['text'])
+                          for m in frames], [('key_' + letter, 'ctrl', action, '') for action in ('press', 'release')])
+        self.main_sent.clear()
+
+    def select_make(self, xterm):
+        if xterm:
+            # xterm owns its selection, independent of window.getSelection(). Double-click
+            # the word at columns 3-6 of the first row ("$ make check").
+            screen = self.loc('#term .xterm-screen').bounding_box()
+            self.page.mouse.dblclick(screen['x'] + 3.5 * screen['width'] / 56,
+                                     screen['y'] + 0.5 * screen['height'] / 24)
+        else:
+            # Use a range in wterm's rendered text, not in the hidden input box.
+            self.loc('#term .term-row').first.evaluate('''row => {
+                const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+                for (let node; (node = walker.nextNode());) {
+                    const i = node.textContent.indexOf('make');
+                    if (i < 0) continue;
+                    const range = document.createRange();
+                    range.setStart(node, i); range.setEnd(node, i + 4);
+                    getSelection().removeAllRanges(); getSelection().addRange(range); return;
+                }
+                throw Error('make not found in rendered row: ' + row.textContent);
+            }''')
+
+    def keyboard_cases(self, *, xterm):
+        self.start('desktop', 1360, 900, xterm=xterm, platform='Linux x86_64' if xterm else 'MacIntel')
+        self.loc('#tree').get_by_role('button', name='Build', exact=True).click()
+        expect(self.loc('#pane')).to_be_visible()
+        ta = self.loc('#term textarea')
+        ta.focus()
+        expect(ta).to_be_focused()
+        for letter in ('w', 'u', 'c'):
+            with self.subTest(ctrl=letter):
+                self.chord(ta, letter, ctrlKey=True)
+                self.assert_ctrl_pair(letter)
+        for letter in ('w', 'u'):
+            self.loc('#more').click()
+            self.page.get_by_role('menuitem', name='Send Ctrl+' + letter.upper(), exact=True).click()
+            self.assert_ctrl_pair(letter)
+
+        ta.focus()
+        for mods in ({'metaKey': True}, {'ctrlKey': True}, {'ctrlKey': True, 'shiftKey': True}):
+            with self.subTest(copy=mods):
+                self.page.evaluate('testClip.writes = []')
+                self.select_make(xterm)
+                self.chord(ta, 'c', **mods)
+                self.assertEqual(self.page.evaluate('testClip.writes'), ['make'])
+                self.assertEqual(self.input_frames(), [])
+
+        self.page.evaluate('s => { testClip.text = s }', 'sample\x1b\x04\x9btext')
+        self.chord(ta, 'v', ctrlKey=True, shiftKey=True)
+        self.assertEqual(self.input_frames(), [{'t': 'paste', 'd': 'sampletext', 'session': 's1', 'block': 'b2'}])
+        self.assertEqual(self.page.evaluate('testClip.reads'), 1)
+        self.main_sent.clear()
+
+        # Native Cmd+V (Ctrl+V off Mac) does not ask clipboard permission. An untrusted
+        # key has no browser default action, so supply the paste event separately.
+        mods = {'ctrlKey': True} if xterm else {'metaKey': True}
+        self.assertTrue(self.chord(ta, 'v', **mods), 'native paste default was prevented')
+        self.assertEqual(self.input_frames(), [])
+        self.assertEqual(self.page.evaluate('testClip.reads'), 1)
+        self.native_paste(ta, 'native\x1b\x04\x9bpaste')
+        self.assertEqual(self.input_frames(), [{'t': 'paste', 'd': 'nativepaste', 'session': 's1', 'block': 'b2'}])
+        self.main_sent.clear()
+
+        for field in ('#list-search', '#dlg-input'):
+            if field == '#dlg-input':
+                self.loc('#new-session').click()
+            field = self.loc(field)
+            field.focus()
+            for letter in ('w', 'u', 'c', 'v'):
+                self.chord(field, letter, ctrlKey=True)
+            self.chord(field, 'v', ctrlKey=True, shiftKey=True)
+            self.native_paste(field, 'field only')
+            self.assertEqual(self.input_frames(), [])
+            self.assertEqual(self.page.evaluate('testClip.reads'), 1)
+        self.loc('#dlg-cancel').click()
+
+    def test_wterm_keyboard_clipboard(self):
+        self.keyboard_cases(xterm=False)
+
+    def test_xterm_keyboard_clipboard(self):
+        self.keyboard_cases(xterm=True)
+
     def test_desktop_search(self):
         self.start('desktop', 1360, 900, xterm=True)
         tree, search = self.loc('#tree'), self.loc('#list-search')

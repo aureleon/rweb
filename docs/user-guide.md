@@ -429,6 +429,9 @@ Use a unique name for each configured host (up to 16 additional hosts). For a sa
 - **Physical keyboard.** Focus a terminal before typing. Press **F6** to move between the terminal and **Terminal tools**.
   To send F6 to the program itself, use **Terminal tools → Send F6**. Tab and Escape still go to the terminal program when it has focus. In a menu, use the arrow keys to select an action. Ctrl+U and Ctrl+W go to the terminal program when the browser delivers them.
   Some browsers reserve Ctrl+W for closing a tab. Use **Terminal tools → Send Ctrl+W** or **Send Ctrl+U** if the browser takes the shortcut.
+  Ctrl+C copies selected terminal text. Without a selection, it interrupts the program. You can also use Cmd+C or Ctrl+Shift+C to copy a selection.
+  Use Cmd+V on Mac or Ctrl+V on other platforms to paste. Ctrl+Shift+V also pastes. Multiline paste uses the same confirmation as the menu.
+  If clipboard access is unavailable, use **Copy text** or the **Paste** dialog. In **Copy text**, select the first and last lines of a range, then copy the selection. Search fields and dialogs keep their normal shortcuts.
 - **Typing on a phone.** Tap the terminal to show the keyboard. The key row has Esc, ^C, Enter, modifiers, and Tab. Tap **⋯** for extra keys. Tap a modifier to apply it to the next key, or hold it while you tap another key. For arrows, drag from the center of the joystick. Hold to repeat. The keyboard button beside it hides or shows the keyboard.
 - **Scrolling.** Drag to scroll back through history. Over a full-screen program (an editor, a pager, a
   coding agent) a drag scrolls inside that program, as a mouse wheel would.

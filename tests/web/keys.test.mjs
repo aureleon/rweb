@@ -190,6 +190,17 @@ test('drag distance becomes whole rows, keeping the remainder', () => {
   assert.equal(K.dragRows(34, 0).rows, 2);           // no row height yet: 17 px rows
 });
 
+test('a pasted clipboard image gets a timestamped file name', () => {
+  const at = new Date(2026, 11, 14, 9, 5, 7);        // local time: Dec 14 2026, 09:05:07
+  assert.equal(K.clipboardImageName(at, 'image/png'), 'clipboard-2026-12-14-090507.png');
+  assert.equal(K.clipboardImageName(at, 'image/jpeg'), 'clipboard-2026-12-14-090507.jpg');
+  assert.equal(K.clipboardImageName(at, 'image/webp'), 'clipboard-2026-12-14-090507.webp');
+  // Unknown or missing MIME types still get a usable name.
+  assert.equal(K.clipboardImageName(at, 'image/tiff'), 'clipboard-2026-12-14-090507.png');
+  assert.equal(K.clipboardImageName(at, undefined), 'clipboard-2026-12-14-090507.png');
+  assert.match(K.clipboardImageName(), /^clipboard-\d{4}-\d{2}-\d{2}-\d{6}\.png$/);
+});
+
 test('scroll keys: finger down is Up (older), in the cursor-key mode the program asked for', () => {
   assert.equal(K.scrollKeys(2, false), '\x1b[A\x1b[A');
   assert.equal(K.scrollKeys(-1, false), '\x1b[B');
