@@ -55,16 +55,31 @@ class HostsTest(fixture.WorkspaceFixture):
         self.page.mouse.move(0, 0)
         expect(self.loc('#notice')).to_be_hidden(timeout=7000)
         self.shot('desktop')
-        menu = self.remote.get_by_role('button', name='Terminal actions for Editor')
-        menu.focus()
-        menu.press('ArrowDown')
-        rename = self.page.get_by_role('menuitem', name='Rename terminal…')
-        expect(rename).to_be_focused()
-        rename.press('Enter')
+        expect(self.loc('#list-edit')).to_be_hidden()
+        add = self.remote.get_by_role('button', name='New terminal in builder › Workbench', exact=True)
+        expect(add).to_be_visible()
+        add.click()
+        self.remote.get_by_role('button', name='Build', exact=True).hover()
+        actions = self.remote.get_by_role('group', name='Actions for builder › Workbench › Build', exact=True)
+        expect(actions).to_have_css('opacity', '1')
+        self.shot('desktop-row-actions')
+        close = actions.get_by_role('button', name='Close pane…', exact=True)
+        close.click()
+        expect(self.loc('#dlg')).to_have_accessible_name('Close pane?')
+        self.loc('#dlg-cancel').click()
+        expect(self.loc('#dlg')).to_be_hidden()
+        expect(close).to_be_focused()
+        actions.get_by_role('button', name='Rename', exact=True).click()
+        expect(self.loc('#dlg')).to_have_accessible_name('Rename pane')
+        expect(self.loc('#dlg-input')).to_have_value('Build')
         self.loc('#dlg-input').fill('Scratch')
         self.loc('#dlg-ok').click()
         self.page.evaluate('() => new Promise(requestAnimationFrame)')
-        self.assertIn({'t': 'rename_block', 'session': 'builder:s1', 'block': 'b1', 'label': 'Scratch'}, self.sent)
+        self.assertEqual([m for m in self.main_sent if m['t'] in ('new_terminal', 'rename_block', 'close_block')], [
+            {'t': 'new_terminal', 'session': 'builder:s1'},
+            {'t': 'rename_block', 'session': 'builder:s1', 'block': 'b2', 'label': 'Scratch'},
+        ])
+        expect(self.loc('#crumb-term')).to_have_text('Editor')
         self.choose('studio')
         expect(self.loc('#crumb-host')).to_have_text('builder')  # Browsing does not retarget input.
         expect(self.loc('#host-picker')).to_be_focused()
@@ -129,6 +144,38 @@ class HostsTest(fixture.WorkspaceFixture):
         self.local.get_by_role('button', name='shell', exact=True).click()
         expect(self.loc('#crumb-host')).to_have_text('studio')
         self.assertFalse(any(m['t'] == 'new_session' for m in self.main_sent))
+
+    def check_invalid_close(self, offline):
+        self.hosts('desktop')
+        self.local.get_by_role('button', name='Editor', exact=True).click()
+        expect(self.loc('#crumb-host')).to_have_text('studio')
+        self.choose('builder')
+        self.remote.get_by_role('button', name='Build', exact=True).hover()
+        actions = self.remote.get_by_role('group', name='Actions for builder › Workbench › Build', exact=True)
+        actions.get_by_role('button', name='Close pane…', exact=True).click()
+        dlg = self.loc('#dlg')
+        expect(dlg).to_have_accessible_name('Close pane?')
+        submit = dlg.get_by_role('button', name='Close pane', exact=True)
+        expect(submit).to_be_enabled()
+        if offline:
+            self.tree['hosts'][1]['down'] = True
+        else:
+            self.tree['sessions'].remove(next(s for s in self.tree['sessions'] if s['id'] == 'builder:s1'))
+        self.feed(**self.tree)
+        expect(self.remote).to_contain_text('Sessions unavailable' if offline else 'No sessions')
+        # Implementations can dismiss the dialog, disable Close, or reject on submit.
+        if submit.is_visible() and submit.is_enabled():
+            submit.click()
+        self.page.evaluate('() => new Promise(requestAnimationFrame)')
+        self.assertFalse(any(m['t'] == 'close_block' for m in self.sent))
+        self.assertEqual([m for m in self.main_sent if m['t'] == 'open'],
+                         [{'t': 'open', 'session': 'studio:s1', 'block': 'b1'}])
+
+    def test_offline_during_close_pane(self):
+        self.check_invalid_close(offline=True)
+
+    def test_session_removed_during_close_pane(self):
+        self.check_invalid_close(offline=False)
 
     def test_phone_switcher(self):
         self.hosts('phone')

@@ -46,6 +46,40 @@ class PaneStatusTest(WorkspaceFixture):
         self.snapshot([('b2', 'passed', {})])
         expect(self.loc('#tree .sdot')).to_have_count(0)
 
+    def test_phone_edit_actions_reclaim_empty_status_space(self):
+        self.start('phone', 320, 750)
+        tree = self.loc('#tree')
+        editor = tree.get_by_role('button', name='Editor', exact=True)
+        dot = editor.locator('.sdot')
+        build_dot = tree.get_by_role('button', name='Build', exact=True).locator('.sdot')
+        actions = tree.get_by_role('group', name='Actions for Workbench › Editor', exact=True)
+        other_statuses = [('b2', 'passed', {'exit_code': 0}), ('b3', 'working', {})]
+        self.snapshot(other_statuses)
+        expect(tree.locator('.sdot.error')).to_have_count(0)
+        self.loc('#list-edit').tap()
+        editor.tap()
+        expect(actions).to_be_visible()
+
+        def trailing_edge(locator):
+            box = locator.bounding_box()
+            return box['x'] + box['width']
+
+        expect(dot).to_have_count(0)
+        self.assertAlmostEqual(trailing_edge(actions), trailing_edge(editor), delta=1)
+        self.assertLessEqual(trailing_edge(editor.locator('.ptext')), actions.bounding_box()['x'])
+        self.shot('edit-pane-without-status')
+
+        self.snapshot([*other_statuses, ('b1', 'passed', {'exit_code': 0})])
+        expect(dot).to_be_visible()
+        self.assertAlmostEqual(dot.bounding_box()['x'], build_dot.bounding_box()['x'], delta=1)
+        self.assertLess(trailing_edge(actions), dot.bounding_box()['x'])
+        self.assertLessEqual(trailing_edge(editor.locator('.ptext')), actions.bounding_box()['x'])
+        self.shot('edit-pane-with-status')
+
+        self.snapshot(other_statuses)
+        expect(dot).to_have_count(0)
+        self.assertAlmostEqual(trailing_edge(actions), trailing_edge(editor), delta=1)
+
     def test_status_disappears_while_offline(self):
         self.start('desktop', 1360, 900, locked=True)
         self.snapshot([('b1', 'working', {})])

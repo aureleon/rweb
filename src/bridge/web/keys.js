@@ -878,7 +878,7 @@
   // ---- S4: the live split on tablet and desktop (docs/split-layout.md "Desktop and tablet") ----
   // A pane is drawn live only where it can be read: every terminal pane at least LEGIBLE_PX, at most
   // MAX_LIVE_PANES of them. The glyph is about 0.6 of the font wide and a row 1.2 of it high.
-  const LEGIBLE_PX = 9, MAX_LIVE_PANES = 8, SPLIT_HEADER_PX = 20, LAYOUT_SETTINGS = ['auto', 'one'];
+  const LEGIBLE_PX = 9, MAX_LIVE_PANES = 8, SPLIT_HEADER_PX = 28, LAYOUT_SETTINGS = ['auto', 'one'];
   const GLYPH_W = 0.6, ROW_H = 1.2;
   function normalizeLayoutSetting(v) { return LAYOUT_SETTINGS.includes(v) ? v : 'auto'; }
   // The window of session `s` that holds terminal `block`, or null.
@@ -926,11 +926,11 @@
     if (!(cols > 0 && rows > 0 && w > 0 && h > 0)) return 0;
     return Math.min(w / (GLYPH_W * cols), h / (ROW_H * rows));
   }
-  // A pane's rect in pixels on a stage of W x H, a pixel of gutter inside, and its body under the header.
+  // A pane's rect in pixels on a stage of W x H, a two-pixel inset, and its body under the header.
   function paneBox(r, W, H) {
     const x = Math.round(r[0] * W), y = Math.round(r[1] * H);
     const w = Math.round((r[0] + r[2]) * W) - x, h = Math.round((r[1] + r[3]) * H) - y;
-    const box = {x: x + 1, y: y + 1, w: Math.max(0, w - 2), h: Math.max(0, h - 2)};
+    const box = {x: x + 2, y: y + 2, w: Math.max(0, w - 4), h: Math.max(0, h - 4)};
     return {...box, body: {x: box.x, y: box.y + SPLIT_HEADER_PX, w: box.w, h: Math.max(0, box.h - SPLIT_HEADER_PX)}};
   }
   // Whether to draw window `w` as a live split on a W x H stage, and why not. `sizes` maps a block to

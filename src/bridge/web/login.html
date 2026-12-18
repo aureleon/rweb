@@ -9,14 +9,15 @@
 </head>
 <body>
 <main>
-  <h1>rweb</h1>
+  <div class="brand"><svg viewBox="0 0 32 32" width="28" height="28" fill="none" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#181818"/><path d="m7.5 10 6 6-6 6" stroke="#ececec" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><rect x="18" y="10" width="6" height="12" rx="1" fill="#3fb950"/></svg>rweb</div>
+  <h1>Open your workspace</h1>
   <form id="login" method="post" autocomplete="off">
-    <label for="token">Token</label>
+    <label for="token">Access token</label>
     <input id="token" name="token" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" required autofocus>
     <button type="submit">Open</button>
     <p id="login-msg" role="status" aria-live="polite"></p>
   </form>
-  <p class="dim">On the machine that runs rweb, <code>cat</code> the token file it named at startup and paste its contents here. The token is sent in a header, never in the address.</p>
+  <p class="dim">On the machine running rweb, open the token file named at startup. Paste its contents above.</p>
 </main>
 <script src="login.js"></script>
 </body>

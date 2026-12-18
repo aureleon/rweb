@@ -12,16 +12,21 @@
     --accent: #0b60ed; --accent-solid: #0b60ed; --accent-on-solid: #ffffff; --bad: #c6242c;
   }
 }
-html, body { margin: 0; background: var(--canvas); color: var(--fg); font: 14px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; }
-main { box-sizing: border-box; max-width: 24rem; margin: 14vh auto 0; padding: 24px; background: var(--panel); border: 1px solid var(--line-subtle); border-radius: 12px; }
-h1 { font-size: 1.25rem; font-weight: 600; margin: 0 0 14px; letter-spacing: -.01em; }
-form { display: grid; gap: 10px; }
+html, body { margin: 0; background: var(--canvas); color: var(--fg); font: 14px/1.5 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }
+body { min-height: 100svh; box-sizing: border-box; padding: clamp(16px, 5vw, 56px); display: grid; place-items: center; background: radial-gradient(ellipse at 50% 36%, color-mix(in srgb, var(--accent) 9%, transparent), transparent 65%), var(--canvas); }
+main { box-sizing: border-box; width: min(100%, 26rem); padding: clamp(24px, 5vw, 38px); background: var(--panel); border: 1px solid var(--line-subtle); border-radius: 20px; box-shadow: 0 12px 40px -24px rgba(0,0,0,.3); }
+.brand { display: flex; align-items: center; gap: 9px; margin-bottom: 28px; color: var(--fg); font-size: 16px; font-weight: 600; letter-spacing: -.03em; }
+h1 { font-size: clamp(24px, 5vw, 30px); font-weight: 600; line-height: 1.18; margin: 0 0 24px; letter-spacing: -.035em; }
+form { display: grid; }
+label + input { margin-top: 6px; }
+input + button { margin-top: 12px; }
 label { font-size: 13px; color: var(--dim); }
-input, button { font: inherit; border-radius: 8px; padding: 8px 12px; min-height: 38px; box-sizing: border-box; }
-input { background: var(--term-bg); color: var(--fg); border: 1px solid var(--line); width: 100%; }
+input, button { font: inherit; border-radius: 8px; padding: 8px 12px; min-height: 44px; box-sizing: border-box; }
+input { font-size: 16px; background: var(--term-bg); color: var(--fg); border: 1px solid var(--line); width: 100%; }
 input:focus { outline: 2px solid var(--accent); outline-offset: 1px; border-color: var(--accent); }
-button { background: var(--accent-solid); color: var(--accent-on-solid); border: 1px solid transparent; font-weight: 600; cursor: pointer; }
+button { background: var(--fg); color: var(--canvas); border: 1px solid transparent; font-weight: 600; cursor: pointer; }
 button:hover { opacity: .92; }
-#login-msg { min-height: 1.4em; margin: 0; font-size: 13px; color: var(--bad); }
-.dim { color: var(--dim); font-size: 12px; line-height: 1.5; margin-top: 14px; }
-code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#login-msg { margin: 0; font-size: 13px; color: var(--bad); }
+#login-msg:not(:empty) { margin-top: 8px; }
+.dim { color: var(--dim); font-size: 13px; line-height: 1.55; margin: 20px 0 0; }
