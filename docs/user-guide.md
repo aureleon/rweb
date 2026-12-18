@@ -374,7 +374,7 @@ stop working.
 
 ## 8. Several machines
 
-A bridge can serve several Rex endpoints when you configure additional hosts with `--rex-host`. Two connections are involved:
+Use **one bridge with a host picker** when you want to switch machines without switching browser tabs. Two connections are involved:
 
 1. **Browser to rweb.** Choose `rweb tailscale` (HTTPS through Tailscale Serve) or `rweb ssh` (an SSH tunnel with a token).
 2. **rweb to Rex.** Without additional hosts, the bridge waits for its own Rex socket. With explicit remote addresses, it can serve a remote even when local Rex is down. On Linux or macOS, add a remote host with `--rex-host NAME=ssh://[user@]host[:port][/absolute/socket]`. The remote must already run Rex. The bridge uses system OpenSSH, existing keys or an agent, and a known host key. It cannot display a password or first-use host-key prompt. SSH can use a Tailscale DNS name.
@@ -385,7 +385,11 @@ For example, after configuring access to your hosts, start the bridge with:
 rweb tailscale --rex-host build=ssh://alice@build.example.ts.net --rex-host lab=ssh://lab
 ```
 
-Use a unique name for each configured host (up to 16 additional hosts). For a saved host that already has an SSH endpoint on the **local Rex server**, use `--rex-host build=@Builder`. This form waits for local Rex. rweb reads `hosts.list` once at startup, selects the first supported SSH endpoint for that label, and leaves the saved host unchanged. It does not import the whole address book, sync a separate Rex home, or try alternate endpoints if the selected one goes offline. Restart the bridge to pick up a changed endpoint. You can also give an absolute, same-user local Rex socket; on Windows use a local named pipe.
+Use a unique folder name for each configured host (up to 16 additional hosts). For a saved host that already has an SSH endpoint on the **local Rex server**, use `--rex-host build=@Builder`. This form waits for local Rex. rweb reads `hosts.list` once at startup, selects the first supported SSH endpoint for that label, and leaves the saved host unchanged. It does not import the whole address book, sync a separate Rex home, or try alternate endpoints if the selected one goes offline. Restart the bridge to pick up a changed endpoint. You can also give an absolute, same-user local Rex socket; on Windows use a local named pipe.
+
+Select the machine name at the top of the sidebar to browse its sessions. The picker identifies local, remote, and offline machines. Browsing a different machine leaves the open terminal and its input target unchanged. Selecting a pane changes the input target.
+
+Use **New session** next to the machine name to create a shell on the machine you are browsing. Its name appears in the confirmation dialog. **Search all hosts** and **Needs attention** span all machines. Running `ssh build` inside a local terminal does not move that session to the remote host. Unavailable hosts are distinct from reachable hosts with no sessions. Transfers use the selected host for downloads. Uploads, including pasted images, are available only on the bridge machine.
 
 **Native-client differences.** rweb does not implement the Rex app's direct HTTPS client, built-in tailnet sign-in, or Windows outbound SSH transport. A native `https://…` server address is not a web page and is not accepted as a `--rex-host` endpoint. Do not change a server to anonymous HTTP to work around this. Use SSH over the tailnet or run a separate rweb on that machine behind Tailscale Serve. [Rex remote access](https://www.superlogical.com/rex/docs/linux/remote-access) describes the native options.
 
@@ -737,6 +741,7 @@ With the options alone, rweb makes no secret or token: a file you name must exis
   `--backend-secret-file PATH` (absolute) is needed with an owner rule on a TCP port. `--own-address IP`
   names this machine's Tailscale addresses when rweb should not ask `tailscale ip` (it asks at start and
   every minute after).
+- **Additional Rex hosts.** `--rex-host NAME=SPEC` (repeatable): see [Several machines](#8-several-machines) for supported addresses and saved labels.
 - **Rex and Tailscale.** `--rex-socket PATH` (absolute path, or `\\.\pipe\...` / `npipe://...` on Windows),
   `--tailscale PATH` (absolute).
 - **What the page may do.** `--observe-only`, `--history-lines N` (default 1000),
