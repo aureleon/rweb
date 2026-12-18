@@ -715,15 +715,12 @@ dialog::backdrop { background: var(--scrim); }
 #hosts-note, #hosts-empty { margin: 8px 0 0; }
 #hosts-result { margin: 8px 0 0; }
 #hosts-result:empty { margin: 0; }
-.status-key { padding: 6px 10px; font-size: 12px; color: var(--dim); }
-.status-key summary { cursor: pointer; }
-.status-key > span { display: inline-flex; align-items: center; margin: 6px 12px 0 0; }
 #settings-body { overflow: auto; padding: 0 20px 18px; }
 .settings-group { display: grid; gap: 1px; }
 .settings-group h3 { margin: 20px 0 7px; font-size: 13px; font-weight: 600; color: var(--label-fg); }
 .settings-group > button, .settings-group .sizer, .settings-group .setting-choice { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 38px; padding: 6px 12px; border: 0; border-radius: 2px; background: var(--control); text-align: left; }
 .settings-group > h3 + :is(button, label, .sizer) { border-top-left-radius: 10px; border-top-right-radius: 10px; }
-.settings-group > :is(button, label, .sizer):is(:last-child, :has(+ .status-key)) { border-bottom-left-radius: 10px; border-bottom-right-radius: 10px; }
+.settings-group > :is(button, label, .sizer):last-child { border-bottom-left-radius: 10px; border-bottom-right-radius: 10px; }
 @media (hover: hover) {
   .settings-group > button:hover:not(:disabled) { background: var(--control-hover); }
 }
