@@ -6,8 +6,7 @@ behind each choice, the plan and the test records linked at the end (in the sour
 
 ## Where it runs
 
-One rweb per machine that runs Rex. Each rweb serves only its own Rex, runs as the same user as Rex, and
-talks to Rex only through Rex's own local transport (its unix socket on Linux and macOS, or its per-user
+By default rweb connects to the local user's Rex (a Unix socket on Linux and macOS, or a per-user
 named pipe `\\.\pipe\rex-<SID>` on Windows). It never listens on the network: Tailscale Serve or an
 SSH tunnel brings the browser to it. Two commands set up the two ways in: `rweb tailscale` (a unix socket
 on Linux, loopback behind a secret path on macOS and Windows, the owner taken from the machine's Tailscale
@@ -15,7 +14,9 @@ login) and `rweb ssh` (a unix socket only the same user can connect to on Linux 
 exclusively bound loopback TCP port on Windows, plus a token). Each makes the files it needs
 and prints the one step left; `layout.zig` holds their defaults.
 
-Its one connection out is the update check (`update.zig`): once a day, starting 10 minutes after it
+With `--rex-host` the owner can add other Rex endpoints. Each host has its own control connection and terminal streams. The server qualifies session IDs by host in a multi-host tree; it strips the prefix only after selecting the correct Rex connection. Browser messages never supply endpoint URLs. Remote downloads use the issuing server's connector. The bridge's upload directory is not a remote filesystem. See [several machines](user-guide.md#8-several-machines) for supported transports and saved-host selection.
+
+Apart from configured host connections, the bridge makes the update check (`update.zig`): once a day, starting 10 minutes after it
 starts, it asks GitHub's API for rweb's latest release (HTTPS, a fixed address, no redirects followed, 10 s, at most
 64 KiB, only the version read) and tells a newer version in its log and on the page; it downloads nothing.
 `--no-update-check` turns it off. `rweb doctor` (`doctor.zig`) asks once, when run.

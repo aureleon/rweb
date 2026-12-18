@@ -6,6 +6,7 @@ const Allocator = std.mem.Allocator;
 const access = @import("access.zig");
 const layout = @import("layout.zig");
 const win_sec = @import("win_sec.zig");
+const host_spec = @import("host_spec.zig");
 
 pub const short_usage =
     \\rweb shows your Rex terminals in a web browser.
@@ -87,6 +88,13 @@ pub const usage =
     \\  --enable-file-transfer    let the page download any file the terminal's user can read (through
     \\                            Rex) and, with --upload-dir, upload into one folder. Off by default
     \\  --upload-dir PATH         the only folder uploads may go to (absolute; made private if missing)
+    \\  --rex-host NAME=SPEC      another Rex server, shown as its own folder in the list
+    \\                            (up to 16, case-insensitive names). Use a local socket (named pipe
+    \\                            on Windows), or ssh://[user@]host[:port][/absolute/socket] on
+    \\                            Linux/macOS. Use an OpenSSH alias or tailnet SSH host with a
+    \\                            known host key. Without a path, rweb looks for an existing personal
+    \\                            socket but never starts Rex. Use @LABEL for a saved SSH endpoint.
+    \\                            Direct HTTP(S) and bare network addresses are not supported.
     \\  --max-transfer-mb N       the most one transfer may carry, either way (default 256)
     \\  --enable-lab              serve the transport and selection lab pages (diagnostics; off by default)
     \\  --debug-input             log what browsers send (typed text included): for testing a keyboard
@@ -133,6 +141,8 @@ pub const Parsed = struct {
     lab: bool = false,
     enable_file_transfer: bool = false,
     upload_dir: ?[]const u8 = null,
+    /// The further Rex servers, in order, each shown as its own folder (`--rex-host`).
+    rex_hosts: []const RexHostArg = &.{},
     max_transfer_mb: u32 = 256,
     own_addresses: []const []const u8 = &.{},
     allow_own_address: bool = false,
@@ -148,6 +158,9 @@ pub const Parsed = struct {
 };
 
 pub const PeerUid = union(enum) { uid: u32, self };
+
+/// One `--rex-host NAME=SPEC`: the folder's name and how to reach that Rex server.
+pub const RexHostArg = struct { name: []const u8, spec: []const u8 };
 
 /// The shortest and longest tokens accepted, from `--token` or `--token-file`.
 pub const min_token_len = 32;
@@ -173,6 +186,10 @@ pub const Error = error{
     BadAddress,
     /// `--owner` without any `--allow-host`: any Host name, a rebound one included, would be accepted.
     NeedAllowHost,
+    /// A `--rex-host` value that is not `NAME=SPEC`, or a NAME twice over.
+    BadRexHost,
+    TooManyRexHosts,
+    UnsupportedRexEndpoint,
     /// `--token` that is too short or holds characters other than letters, digits, `-` and `_`.
     BadToken,
     /// A path option with a relative path.
@@ -218,6 +235,9 @@ pub fn explain(e: Error) []const u8 {
         error.NotAbsolute => "this option takes an absolute path (starting with / on Linux/macOS, or a drive letter such as C:\\ on Windows)",
         error.TwoTokens => "give either --token or --token-file, not both",
         error.TwoOwners => "give either --owner or --owner-from-tailscale, not both",
+        error.TooManyRexHosts => "give at most 16 --rex-host entries",
+        error.BadRexHost => "use NAME=SPEC with a unique name of up to 63 letters, digits, dots, underscores, or hyphens, starting with a letter or digit. SPEC must be a local socket, @LABEL, or ssh://[user@]host[:port][/absolute/socket]",
+        error.UnsupportedRexEndpoint => "use a local socket (a local named pipe on Windows), or SSH on Linux/macOS, including SSH over Tailscale. Direct HTTPS, HTTP, and bare network addresses are not supported",
         error.UploadDirNeedsTransfer => "--upload-dir needs --enable-file-transfer",
         error.TransferWithObserveOnly => "--enable-file-transfer cannot be used with --observe-only",
         error.PeerUidOnTcp => "--allow-peer-uid is for a unix socket; a TCP port cannot tell who connects",
@@ -303,6 +323,7 @@ fn parseOptions(arena: Allocator, args: []const []const u8, env: layout.Env, dia
     var own: std.ArrayList([]const u8) = .empty;
     var uids: std.ArrayList(PeerUid) = .empty;
     var hosts: std.ArrayList([]const u8) = .empty;
+    var rex_hosts: std.ArrayList(RexHostArg) = .empty;
     var port: ?u16 = null;
     var i: usize = 0;
     if (std.mem.eql(u8, args[0], "tailscale")) {
@@ -358,6 +379,22 @@ fn parseOptions(arena: Allocator, args: []const []const u8, env: layout.Env, dia
             p.enable_file_transfer = true;
         } else if (eql(u8, a, "--upload-dir")) {
             p.upload_dir = try value(args, &i);
+        } else if (eql(u8, a, "--rex-host")) {
+            const v = try value(args, &i);
+            const eq = std.mem.indexOfScalar(u8, v, '=') orelse return error.BadRexHost;
+            const name = v[0..eq];
+            const spec = v[eq + 1 ..];
+            if (!host_spec.validName(name)) return error.BadRexHost;
+            if (std.mem.startsWith(u8, spec, "@")) {
+                // A saved label is looked up as data, never passed to OpenSSH.
+                // Keep spaces and UTF-8 labels used by the native app.
+                const label = spec[1..];
+                if (label.len == 0 or label.len > 256 or label[0] == ' ' or label[label.len - 1] == ' ' or !std.unicode.utf8ValidateSlice(label)) return error.BadRexHost;
+                for (label) |ch| if (ch < 0x20 or ch == 0x7f) return error.BadRexHost;
+            } else _ = try host_spec.parseFor(env.os, spec);
+            if (rex_hosts.items.len >= host_spec.max_hosts) return error.TooManyRexHosts;
+            for (rex_hosts.items) |x| if (std.ascii.eqlIgnoreCase(x.name, name)) return error.BadRexHost;
+            try rex_hosts.append(arena, .{ .name = name, .spec = spec });
         } else if (eql(u8, a, "--max-transfer-mb")) {
             p.max_transfer_mb = std.fmt.parseInt(u32, try value(args, &i), 10) catch return error.BadNumber;
             if (p.max_transfer_mb == 0 or p.max_transfer_mb > 4096) return error.BadNumber;
@@ -445,6 +482,7 @@ fn parseOptions(arena: Allocator, args: []const []const u8, env: layout.Env, dia
     }
     p.own_addresses = own.items;
     p.allowed_hosts = hosts.items;
+    p.rex_hosts = rex_hosts.items;
     if (p.token != null and p.token_file != null) return error.TwoTokens;
     // Transfers are a way to read and write files: only when asked for, never beside observe-only,
     // and uploads only into a folder that is named.
@@ -527,6 +565,7 @@ fn parseT(args: []const []const u8) (Error || error{TestExpectedRun})!Parsed {
         .backend_secret_file = p.backend_secret_file,
         .enable_file_transfer = p.enable_file_transfer,
         .upload_dir = p.upload_dir,
+        .rex_hosts = p.rex_hosts,
         .max_transfer_mb = p.max_transfer_mb,
         .allow_forgeable_loopback_identity = p.allow_forgeable_loopback_identity,
         .detect_own_addresses = p.detect_own_addresses,
@@ -536,6 +575,42 @@ fn parseT(args: []const []const u8) (Error || error{TestExpectedRun})!Parsed {
         .tailscale = p.tailscale,
         .peer_uids = if (p.peer_uids) |u| (if (u.len == 1 and u[0] == .uid and u[0].uid == 0) &[_]PeerUid{.{ .uid = 0 }} else &[_]PeerUid{.self}) else null,
     };
+}
+
+test "--rex-host takes NAME=SPEC, once per name" {
+    // The lists live in the arena the parse made them in: read them before it goes.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var d: Diag = .{};
+    const run = try parseEnv(arena.allocator(), &.{ "--listen-tcp", "0", "--rex-host", "llm-box=ssh://llm-box/run/rex.sock", "--rex-host", "gw=@Build Machine" }, .{ .os = .linux }, &d);
+    const p = run.run;
+    try testing.expectEqual(@as(usize, 2), p.rex_hosts.len);
+    try testing.expectEqualStrings("llm-box", p.rex_hosts[0].name);
+    try testing.expectEqualStrings("ssh://llm-box/run/rex.sock", p.rex_hosts[0].spec);
+    try testing.expectEqualStrings("gw", p.rex_hosts[1].name);
+    try testing.expectEqualStrings("@Build Machine", p.rex_hosts[1].spec);
+    try testing.expectError(error.BadRexHost, parseEnv(arena.allocator(), &.{ "--listen-tcp", "0", "--rex-host", "llm-box" }, .{ .os = .linux }, &d));
+    try testing.expectError(error.BadRexHost, parseEnv(arena.allocator(), &.{ "--listen-tcp", "0", "--rex-host", "=ssh://x" }, .{ .os = .linux }, &d));
+    try testing.expectError(error.BadRexHost, parseEnv(arena.allocator(), &.{ "--listen-tcp", "0", "--rex-host", "a=ssh://x/run/x", "--rex-host", "A=ssh://y/run/y" }, .{ .os = .linux }, &d));
+}
+
+test "limit additional hosts before making any connection" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var args: [2 + 2 * (host_spec.max_hosts + 1)][]const u8 = undefined;
+    args[0..2].* = .{ "--listen-tcp", "0" };
+    for (0..host_spec.max_hosts + 1) |i| args[2 + 2 * i ..][0..2].* = .{ "--rex-host", try a.print("h{d}=/rex.sock", .{i}) };
+    try testing.expectEqual(host_spec.max_hosts, (try parse(a, args[0 .. args.len - 2])).run.rex_hosts.len);
+    try testing.expectError(error.TooManyRexHosts, parse(a, &args));
+}
+
+test "reject unsupported network transports and unsafe host labels before listening" {
+    for ([_][]const u8{ "build=http://build.example.ts.net", "build=https://build.example.ts.net" }) |ep|
+        try testing.expectError(error.UnsupportedRexEndpoint, parseT(&.{ "--listen-tcp", "0", "--rex-host", ep }));
+    try testing.expectError(error.BadRexHost, parseT(&.{ "--listen-tcp", "0", "--rex-host", "../build=/rex.sock" }));
+    try testing.expectError(error.BadRexHost, parseT(&.{ "--listen-tcp", "0", "--rex-host", "build=@bad\nlabel" }));
+    try testing.expectError(error.BadRexHost, parseT(&.{ "--listen-tcp", "0", "--rex-host", "build=ssh://-unsafe" }));
 }
 
 test "a listener is required, and only one" {

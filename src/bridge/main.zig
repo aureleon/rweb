@@ -50,7 +50,7 @@ fn logFiltered(comptime level: std.log.Level, comptime scope: @EnumLiteral(), co
 
 fn logShown(comptime level: std.log.Level, comptime scope: @EnumLiteral()) bool {
     const name = @tagName(scope);
-    const ours = [_][]const u8{ "default", "rweb", "server", "hub", "fake_rex" };
+    const ours = [_][]const u8{ "default", "rweb", "server", "hub", "hosts", "fake_rex" };
     for (ours) |o| if (std.mem.eql(u8, name, o)) return true;
     if (std.mem.startsWith(u8, name, "rex_")) return true;
     // Ghostty's scopes that read what a program prints.
@@ -186,6 +186,13 @@ pub fn main(init: std.process.Init) !void {
     announce(arena, io, parsed, bound, secrets.backend_secret, secrets.token);
     const rule = try accessRule(gpa, arena, io, parsed, bound, secrets.token, ts);
 
+    // The further Rex servers, each a folder of its own in the page's list (`--rex-host`).
+    const hub_hosts: []hub.HostSpec = blk: {
+        if (parsed.rex_hosts.len == 0) break :blk &.{};
+        const list = try arena.alloc(hub.HostSpec, parsed.rex_hosts.len);
+        for (parsed.rex_hosts, 0..) |x, i| list[i] = .{ .name = x.name, .spec = x.spec };
+        break :blk list;
+    };
     const hub_cfg: hub.Config = .{
         .observe_only = parsed.observe_only,
         .history_lines = parsed.history_lines,
@@ -193,10 +200,10 @@ pub fn main(init: std.process.Init) !void {
         .debug_input = parsed.debug_input,
         .token_mode = secrets.token != null,
         .version = build_options.version,
+        .hosts = hub_hosts,
     };
-    const link = try openRexLink(gpa, arena, io, cmd.env_map, parsed.rex_socket, hub_cfg);
-    defer link.ctl.close();
-    defer link.hub.close();
+    var link = try openRexLink(gpa, arena, io, cmd.env_map, parsed.rex_socket, hub_cfg);
+    defer link.close();
 
     try runServer(gpa, io, parsed, bound, &listen_problem, secrets, uids, rule, link, ts);
 }
@@ -226,6 +233,10 @@ fn openRexLink(gpa: std.mem.Allocator, arena: std.mem.Allocator, io: Io, env_map
     var rex_backoff: Backoff = .{};
     return connectRex(gpa, io, &finder, hub_cfg, &rex_backoff) catch |e| {
         releaseListener();
+        if (e == error.InvalidHostConfiguration) {
+            say("rweb: invalid host configuration. Check the folder names and the hosts saved on the local Rex server.\n", .{});
+            std.process.exit(2);
+        }
         say("rweb: stopped while waiting for Rex\n", .{});
         if (e == error.Canceled) std.process.exit(1);
         return e;
@@ -734,6 +745,11 @@ pub const RexFinder = struct {
         return null;
     }
 
+    /// Stable path for the local reader when its server has not created a socket yet.
+    pub fn preferredSocket(f: *RexFinder) ?[]const u8 {
+        return f.given orelse if (f.places.len != 0) f.places[0] else null;
+    }
+
     pub fn describe(f: *RexFinder, w: *Io.Writer) Io.Writer.Error!void {
         if (f.given) |g| return w.print("at {s}", .{g});
         try w.writeAll("in");
@@ -741,22 +757,119 @@ pub const RexFinder = struct {
     }
 };
 
-pub const RexLink = struct { ctl: *rex.control.Control, hub: *hub.Hub, socket: []const u8 };
+pub const RexLink = struct {
+    ctl: *rex.control.Control,
+    hub: *hub.Hub,
+    socket: []const u8,
+    host_arena: std.heap.ArenaAllocator,
 
-/// Connect to Rex and open the hub, trying again until it works: Rex may not be running yet, or may
-/// be restarting. `finder` has `socket() ?[]const u8` (null: no socket found yet) and `describe`.
-pub fn connectRex(gpa: std.mem.Allocator, io: Io, finder: anytype, hub_cfg: hub.Config, backoff: *Backoff) error{ Canceled, OutOfMemory }!RexLink {
+    fn close(l: *RexLink) void {
+        l.hub.close();
+        l.ctl.close();
+        l.host_arena.deinit();
+    }
+};
+
+fn resolveHosts(arena: std.mem.Allocator, ctl: anytype, configured: []const hub.HostSpec) ![]const hub.HostSpec {
+    var saved = false;
+    for (configured) |h| if (std.mem.startsWith(u8, h.spec, "@")) {
+        saved = true;
+        break;
+    };
+    if (!saved) return configured;
+    var reply = try ctl.callTimeout("hosts.list", "{}", 5000);
+    defer reply.deinit();
+    if (reply.err != null) {
+        say("rweb: the local Rex server did not provide hosts.list. Use an explicit --rex-host endpoint instead of @LABEL.\n", .{});
+        return error.HostListUnavailable;
+    }
+    const list = try arena.dupe(hub.HostSpec, configured);
+    for (list) |*h| {
+        if (!std.mem.startsWith(u8, h.spec, "@")) continue;
+        const addr = @import("saved_hosts.zig").endpoint(reply.payload orelse .null, h.spec[1..]) catch |e| {
+            say("rweb: cannot resolve saved Rex host for {s}: {t}. Check its label and SSH endpoint or set --rex-host NAME=ssh://user@host/absolute/socket.\n", .{ h.name, e });
+            return e;
+        };
+        h.spec = try arena.dupe(u8, addr);
+    }
+    return list;
+}
+
+test "only selected saved hosts are read once and keep their endpoint after hosts.list is freed" {
+    if (comptime builtin.os.tag == .windows) return error.SkipZigTest;
+    const Source = struct {
+        count: usize = 0,
+        const Reply = struct {
+            parsed: std.json.Parsed(std.json.Value),
+            payload: ?std.json.Value,
+            err: ?void = null,
+            fn deinit(r: *@This()) void {
+                r.parsed.deinit();
+            }
+        };
+        fn callTimeout(c: *@This(), method: []const u8, args: []const u8, timeout_ms: u32) !Reply {
+            try std.testing.expectEqualStrings("hosts.list", method);
+            try std.testing.expectEqualStrings("{}", args);
+            try std.testing.expect(timeout_ms > 0);
+            c.count += 1;
+            const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator,
+                \\{"hosts":[{"label":"Builder","endpoints":["ssh://alice@build.example/run/rex/server.sock"]},{"label":"Unused","endpoints":["ssh://unused.example/tmp/rex.sock"]}]}
+            , .{});
+            return .{ .parsed = parsed, .payload = parsed.value };
+        }
+    };
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var server_list: Source = .{};
+    const explicit = [_]hub.HostSpec{.{ .name = "extra", .spec = "/private/rex.sock" }};
+    _ = try resolveHosts(arena.allocator(), &server_list, &explicit);
+    try std.testing.expectEqual(@as(usize, 0), server_list.count);
+    const refs = [_]hub.HostSpec{ explicit[0], .{ .name = "build", .spec = "@builder" } };
+    const resolved = try resolveHosts(arena.allocator(), &server_list, &refs);
+    try std.testing.expectEqual(@as(usize, 1), server_list.count);
+    try std.testing.expectEqual(@as(usize, 2), resolved.len);
+    try std.testing.expectEqualStrings("/private/rex.sock", resolved[0].spec);
+    try std.testing.expectEqualStrings("ssh://alice@build.example/run/rex/server.sock", resolved[1].spec);
+}
+
+fn needsLocalAtStartup(hosts: []const hub.HostSpec) bool {
+    if (hosts.len == 0) return true;
+    for (hosts) |h| if (std.mem.startsWith(u8, h.spec, "@")) return true;
+    return false;
+}
+
+/// Single-host startup and saved host resolution wait for local Rex. Explicit remote hosts
+/// can serve while the local reader retries the selected same-user socket.
+pub fn connectRex(gpa: std.mem.Allocator, io: Io, finder: anytype, hub_cfg: hub.Config, backoff: *Backoff) error{ Canceled, OutOfMemory, InvalidHostConfiguration }!RexLink {
+    const wait_local = needsLocalAtStartup(hub_cfg.hosts);
     while (true) {
-        const path = finder.socket();
+        const path = finder.socket() orelse if (wait_local) null else finder.preferredSocket();
         const why: anyerror = blk: {
             const p = path orelse break :blk error.RexSocketNotFound;
-            const ctl = rex.control.Control.open(gpa, io, .{ .socket_path = p, .client_name = "rweb", .client_version = build_options.version }) catch |e| break :blk e;
-            const h = hub.Hub.open(gpa, io, ctl, hub_cfg) catch |e| {
+            const opts: rex.control.Options = .{ .socket_path = p, .client_name = "rweb", .client_version = build_options.version };
+            const ctl = (if (wait_local) rex.control.Control.open(gpa, io, opts) else rex.control.Control.openDeferred(gpa, io, opts)) catch |e| break :blk e;
+            var host_arena = std.heap.ArenaAllocator.init(gpa);
+            var cfg = hub_cfg;
+            cfg.hosts = resolveHosts(host_arena.allocator(), ctl, cfg.hosts) catch |e| {
+                host_arena.deinit();
                 ctl.close();
+                switch (e) {
+                    error.OutOfMemory, error.Canceled => |fatal| return fatal,
+                    error.Timeout, error.NotConnected, error.ConnectionLost, error.Closed => break :blk e,
+                    else => return error.InvalidHostConfiguration,
+                }
+            };
+            const h = hub.Hub.open(gpa, io, ctl, cfg) catch |e| {
+                host_arena.deinit();
+                ctl.close();
+                if (e == error.DuplicateHost) {
+                    say("rweb: a remote folder name duplicates the local hostname or another configured folder.\n", .{});
+                    return error.InvalidHostConfiguration;
+                }
                 break :blk e;
             };
-            if (backoff.failures > 0) say("rweb: connected to Rex at {s}\n", .{p});
-            return .{ .ctl = ctl, .hub = h, .socket = p };
+            if (backoff.failures > 0 and ctl.isConnected()) say("rweb: connected to Rex at {s}\n", .{p});
+            return .{ .ctl = ctl, .hub = h, .socket = p, .host_arena = host_arena };
         };
         if (why == error.OutOfMemory) return error.OutOfMemory;
         if (why == error.Canceled) return error.Canceled;
@@ -1263,6 +1376,10 @@ const LateRex = struct {
         };
     }
 
+    fn preferredSocket(f: *LateRex) ?[]const u8 {
+        return f.paths[0];
+    }
+
     fn describe(f: *LateRex, w: *Io.Writer) Io.Writer.Error!void {
         _ = f;
         try w.writeAll("in the test");
@@ -1278,8 +1395,74 @@ const LateRex = struct {
     }
 };
 
-fn connectLate(gpa: std.mem.Allocator, io: Io, f: *LateRex, b: *Backoff) error{ Canceled, OutOfMemory }!RexLink {
+fn connectLate(gpa: std.mem.Allocator, io: Io, f: *LateRex, b: *Backoff) error{ Canceled, OutOfMemory, InvalidHostConfiguration }!RexLink {
     return connectRex(gpa, io, f, .{}, b);
+}
+
+test "cold start serves an explicit remote before local Rex exists" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    const Fake = @import("rex_fake").Fake;
+    const remote = try Fake.start(a, io);
+    defer remote.deinit();
+    _ = try remote.createSession("rweb-test-cold-remote");
+    const missing = blk: {
+        const fixture = try Fake.start(a, io);
+        defer fixture.deinit();
+        break :blk try a.dupe(u8, fixture.path);
+    };
+    defer a.free(missing);
+    var finder: RexFinder = .{ .io = io, .given = null, .places = &.{missing} };
+    const hosts = [_]hub.HostSpec{.{ .name = "remote", .spec = remote.path }};
+    try std.testing.expect(!needsLocalAtStartup(&hosts));
+    try std.testing.expect(needsLocalAtStartup(&.{}));
+    try std.testing.expect(needsLocalAtStartup(&.{ hosts[0], .{ .name = "saved", .spec = "@build" } }));
+    const Start = struct {
+        fn run(i: Io, f: *RexFinder, cfg: hub.Config, done: *Io.Event) !RexLink {
+            defer done.set(i);
+            var backoff: Backoff = .{ .quiet = true };
+            return connectRex(std.testing.allocator, i, f, cfg, &backoff);
+        }
+        fn waitTree(v: *hub.Viewer, needle: []const u8) !hub.Frame {
+            const end = nowMs(std.testing.io) + 5000;
+            while (nowMs(std.testing.io) < end) {
+                const frame = (try v.next(100)) orelse continue;
+                if (frame.kind == .tree and std.mem.indexOf(u8, frame.data, needle) != null) return frame;
+                frame.deinit(std.testing.allocator);
+            }
+            return error.NoSessionTree;
+        }
+    };
+    var ready: Io.Event = .unset;
+    var task = try io.concurrent(Start.run, .{ io, &finder, hub.Config{ .local_host_name = "primary", .hosts = &hosts }, &ready });
+    ready.waitTimeout(io, .{ .duration = .{ .raw = .fromSeconds(5), .clock = .awake } }) catch |e| {
+        if (task.cancel(io)) |l| {
+            var link = l;
+            link.close();
+        } else |_| {}
+        return e;
+    };
+    var link = try task.await(io);
+    defer link.close();
+    try std.testing.expectEqualStrings(missing, link.socket);
+    try std.testing.expect(!link.ctl.isConnected());
+    const v = try link.hub.addViewer();
+    defer link.hub.removeViewer(v);
+    const first = try Start.waitTree(v, "rweb-test-cold-remote");
+    defer first.deinit(a);
+    try std.testing.expect(std.mem.indexOf(u8, first.data, "\"name\":\"primary\",\"down\":true") != null);
+    // A same-user socket later appears at the selected path. No bridge restart or new finder pass.
+    if (comptime builtin.os.tag != .windows) {
+        const local = try Fake.start(a, io);
+        defer local.deinit();
+        _ = try local.createSession("rweb-test-late-primary");
+        try Io.Dir.cwd().symLink(io, local.path, missing, .{});
+        defer Io.Dir.deleteFileAbsolute(io, missing) catch {}; // fixture cleanup
+        const both = try Start.waitTree(v, "rweb-test-late-primary");
+        defer both.deinit(a);
+        try std.testing.expect(std.mem.indexOf(u8, both.data, "rweb-test-cold-remote") != null);
+        try std.testing.expect(link.ctl.isConnected());
+    }
 }
 
 test "the listener is taken first and held while Rex is away; a waiting request is served once Rex is up" {
@@ -1312,8 +1495,8 @@ test "the listener is taken first and held while Rex is away; a waiting request 
     var task = try io.concurrent(connectLate, .{ gpa, io, &late, &backoff });
     var task_done = false;
     defer if (!task_done) if (task.cancel(io)) |l| {
-        l.hub.close();
-        l.ctl.close();
+        var link = l;
+        link.close();
     } else |_| {};
     // No socket at all, then a path nobody answers: rweb keeps asking, and keeps the port.
     try late.waitAsked(io, 3);
@@ -1343,10 +1526,9 @@ test "the listener is taken first and held while Rex is away; a waiting request 
     defer f.deinit();
     late.paths[1] = f.path;
     late.which.store(2, .release);
-    const link = try task.await(io);
+    var link = try task.await(io);
     task_done = true;
-    defer link.ctl.close();
-    defer link.hub.close();
+    defer link.close();
     try T.expectEqualStrings(f.path, link.socket);
     const srv = try server.Server.startBound(gpa, io, link.hub, .{ .listen = b.listen, .access = .{ .token = &tok } }, b);
     b_owned = false;
@@ -1410,8 +1592,6 @@ test {
     _ = sys;
     _ = proc;
     _ = win_sec;
-    _ = @import("hosts.zig");
-    _ = @import("host_spec.zig");
     _ = @import("bench.zig");
     _ = @import("peek.zig");
 }

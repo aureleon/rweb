@@ -374,18 +374,22 @@ stop working.
 
 ## 8. Several machines
 
-Run one rweb on each machine that runs Rex; each serves only its own Rex. With Tailscale every machine
-gets its own address, so the same port can be used on all of them:
+A bridge can serve several Rex endpoints when you configure additional hosts with `--rex-host`. Two connections are involved:
 
-```text
-https://desk.<tailnet>.ts.net:12443/      sessions on desk
-https://server.<tailnet>.ts.net:12443/    sessions on server
+1. **Browser to rweb.** Choose `rweb tailscale` (HTTPS through Tailscale Serve) or `rweb ssh` (an SSH tunnel with a token).
+2. **rweb to Rex.** Without additional hosts, the bridge waits for its own Rex socket. With explicit remote addresses, it can serve a remote even when local Rex is down. On Linux or macOS, add a remote host with `--rex-host NAME=ssh://[user@]host[:port][/absolute/socket]`. The remote must already run Rex. The bridge uses system OpenSSH, existing keys or an agent, and a known host key. It cannot display a password or first-use host-key prompt. SSH can use a Tailscale DNS name.
+
+For example, after configuring access to your hosts, start the bridge with:
+
+```sh
+rweb tailscale --rex-host build=ssh://alice@build.example.ts.net --rex-host lab=ssh://lab
 ```
 
-Bookmark each, or add each to the phone's home screen. With SSH tunnels give each machine its own local
-port (`rweb ssh --port 7701` on desk, `rweb ssh --port 7702` on server, each printing its own `ssh` line);
-each has its own token and its own sign-in, and each `/s/<id>/` address is as secret as its token
-(section 7). Rex sessions on one machine are not visible through another machine's rweb.
+Use a unique name for each configured host (up to 16 additional hosts). For a saved host that already has an SSH endpoint on the **local Rex server**, use `--rex-host build=@Builder`. This form waits for local Rex. rweb reads `hosts.list` once at startup, selects the first supported SSH endpoint for that label, and leaves the saved host unchanged. It does not import the whole address book, sync a separate Rex home, or try alternate endpoints if the selected one goes offline. Restart the bridge to pick up a changed endpoint. You can also give an absolute, same-user local Rex socket; on Windows use a local named pipe.
+
+**Native-client differences.** rweb does not implement the Rex app's direct HTTPS client, built-in tailnet sign-in, or Windows outbound SSH transport. A native `https://…` server address is not a web page and is not accepted as a `--rex-host` endpoint. Do not change a server to anonymous HTTP to work around this. Use SSH over the tailnet or run a separate rweb on that machine behind Tailscale Serve. [Rex remote access](https://www.superlogical.com/rex/docs/linux/remote-access) describes the native options.
+
+**Separate bridges** remain an option: bookmark each rweb HTTPS address or use a different local SSH-forward port for each. Give each page a **Settings → Connection → Host alias** if needed. Keep token addresses private.
 
 ## 9. Using the page
 
