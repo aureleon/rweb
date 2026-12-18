@@ -958,10 +958,10 @@ test('a window\'s panes split into tiled, floating and minimized, in Rex\'s orde
   assert.equal(K.windowOf({blocks: []}, 'A'), null);
 });
 
-test('a pane\'s box has a pixel of gutter and a header over its body', () => {
+test('a pane\'s box has a two-pixel inset and a header over its body', () => {
   const b = K.paneBox([0.5, 0, 0.5, 0.5], 1000, 600);
-  assert.deepEqual([b.x, b.y, b.w, b.h], [501, 1, 498, 298]);
-  assert.deepEqual([b.body.x, b.body.y, b.body.w, b.body.h], [501, 1 + K.SPLIT_HEADER_PX, 498, 298 - K.SPLIT_HEADER_PX]);
+  assert.deepEqual([b.x, b.y, b.w, b.h], [502, 2, 496, 296]);
+  assert.deepEqual([b.body.x, b.body.y, b.body.w, b.body.h], [502, 2 + K.SPLIT_HEADER_PX, 496, 296 - K.SPLIT_HEADER_PX]);
   assert.equal(K.fontFor(100, 30, 600, 360), 10);
   assert.equal(K.fontFor(0, 30, 600, 360), 0);
 });

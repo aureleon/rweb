@@ -175,6 +175,9 @@ class LayoutTest(WorkspaceFixture):
     def test_desktop(self):
         self.start('desktop', 1360, 900)
         expect(self.loc('#empty')).to_be_visible()
+        expect(self.loc('#empty-title')).to_have_text('Open a terminal')
+        expect(self.loc('#notice')).to_be_hidden(timeout=7000)
+        self.shot('workspace')
         expect(self.loc('#pane')).to_be_hidden()
         self.loc('#new-session').click()
         expect(self.loc('#dlg')).to_have_accessible_name('New session')
@@ -210,11 +213,27 @@ class LayoutTest(WorkspaceFixture):
         expect(self.loc('#dlg')).to_be_hidden()
         self.assertFalse(any(m.get('action') == 'reset' for m in self.sent))
 
+    def test_sign_in_on_small_screen(self):
+        self.start('phone', 390, 844)
+        self.page.set_viewport_size({'width': 320, 'height': 568})
+        self.page.emulate_media(color_scheme='light')
+        self.page.goto(ORIGIN + '/login.html')
+        field = self.page.get_by_label('Access token')
+        expect(field).to_have_attribute('type', 'password')
+        for control in (field, self.page.get_by_role('button', name='Open', exact=True)):
+            box = control.bounding_box()
+            self.assertGreaterEqual(box['height'], 44)
+            self.assertGreaterEqual(box['x'], 0)
+            self.assertLessEqual(box['x'] + box['width'], 320)
+        self.shot('sign-in')
+
     def test_phone(self):
         self.start('phone', 390, 844)
         expect(self.loc('html')).to_have_attribute('data-screen', 'list')
         self.loc('#list-settings').click()
         expect(self.loc('#settings-dialog')).to_be_visible()
+        for control in self.loc('#settings-done, #pop-theme, #settings-body .sizer button').all():
+            self.assertGreaterEqual(control.bounding_box()['height'], 44)
         self.loc('#settings-done').click()
         expect(self.loc('#list-settings')).to_be_focused()
         self.loc('#list-search').fill('Editor')

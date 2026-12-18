@@ -9,11 +9,7 @@ from playwright.sync_api import expect
 import layout_test
 
 
-class WheelTest(unittest.TestCase):
-    setUpClass = classmethod(layout_test.LayoutTest.setUpClass.__func__)
-    start = layout_test.LayoutTest.start
-    tearDown = layout_test.LayoutTest.tearDown
-
+class WheelTest(layout_test.WorkspaceFixture):
     def open_settings(self):
         self.loc('#more').click()
         self.loc('#pop-settings').click()

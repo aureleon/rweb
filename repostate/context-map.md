@@ -26,9 +26,7 @@ owner's machines, tailnet, accounts or private repositories goes here (AGENTS.md
 
 ## Handoff
 
-The bridge and browser integration is prepared for upstream review. The bridge commits come first and cover session replies, pane status, and host routing. The browser commits use those replies and add host management, split controls, and terminal workflows.
-
-The bridge built in ReleaseSafe and passed 552 Zig tests with 20 skips. The original browser passed smoke tests on one and two synthetic Rex hosts. The focused browser integration suite passed 24 tests in Chromium and 24 in WebKit.
+This workspace review checkpoint covers “Frame the workspace and group sessions”.
 
 **2026-12-16.** The README links to [rterm](https://github.com/lexlapax/rterm), an independent
 Android project. This documentation change on `wt/rterm-sibling` changes no protocol or runtime.
