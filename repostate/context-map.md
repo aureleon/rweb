@@ -26,4 +26,4 @@ owner's machines, tailnet, accounts or private repositories goes here (AGENTS.md
 
 ## Handoff
 
-The local bridge-first stack is being replayed in two phases. This browser commit covers “Put the phone pane picker in the header”. The source snapshot for the finished stack is `791a899`.
+The local bridge-first stack is being replayed in two phases. This browser commit covers “Use pane names for unnamed Rex windows”. The source snapshot for the finished stack is `791a899`.

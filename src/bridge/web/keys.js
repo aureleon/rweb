@@ -801,7 +801,7 @@
   // ---- the phone's session list: one row per tab (Rex window), as Rex for iOS shows it ----
   // From a tree session: its tabs in Rex's order, each with its terminals in layout order (keys.js
   // callers get `blocks` as ids), the terminal to open (Rex's focused pane in that window when it is a
-  // terminal the tree lists, else the first), and its name (the window's label, else that terminal's).
+  // terminal the tree lists, else the first), and its name (a custom window label or the pane label).
   // Without `windows` (a Rex that would not say), the blocks are grouped by their `window`.
   function phoneTabs(s) {
     const blocks = (s && Array.isArray(s.blocks)) ? s.blocks : [];
@@ -812,7 +812,11 @@
         const ids = (w.panes || []).filter(p => p.t !== false && byId.has(p.b)).map(p => p.b);
         if (!ids.length) continue;
         const open = ids.includes(w.focused) ? w.focused : ids[0];
-        tabs.push({id: w.id, label: String(w.label || '') || byId.get(open).label, blocks: ids, open, active: !!w.active});
+        // Rex makes an unnamed window label from the last eight hex digits of its ID.
+        const suffix = /^window:[0-9a-f-]*([0-9a-f]{8})$/i.exec(w.id)?.[1];
+        const label = String(w.label || '').trim();
+        const customLabel = suffix && label === 'Window ' + suffix ? '' : label;
+        tabs.push({id: w.id, label: customLabel || byId.get(open).label, blocks: ids, open, active: !!w.active});
       }
       // A terminal the view does not place (a race between the two reads) still gets a row.
       const placed = new Set(tabs.flatMap(t => t.blocks));

@@ -230,6 +230,11 @@ class LayoutTest(WorkspaceFixture):
         self.shot('sign-in')
 
     def test_phone(self):
+        window_id = 'window:01234567-89ab-cdef-0123-456789abcdef'
+        sessions = deepcopy(SESSIONS)
+        sessions[0]['windows'][1].update(id=window_id, label='Window 89abcdef')
+        sessions[0]['blocks'][2]['window'] = window_id
+        self.enterContext(patch.dict(globals(), SESSIONS=sessions))
         self.start('phone', 390, 844)
         expect(self.loc('html')).to_have_attribute('data-screen', 'list')
         self.loc('#list-settings').click()
@@ -280,6 +285,7 @@ class LayoutTest(WorkspaceFixture):
         expect(cards.first).to_have_accessible_description('2 panes')
         expect(cards.first.locator('.sw-caption > .split-tag:first-child')).to_be_visible()
         expect(cards.first.locator('.sw-caption .pname')).to_have_css('white-space', 'nowrap')
+        expect(cards.last).to_have_attribute('data-switch-target', window_id)
         expect(cards.last).to_have_accessible_name('Build')
         expect(cards.last.locator('.split-tag')).to_have_count(0)
         expect(cards.first.locator('.ptxt')).to_contain_text('git diff --stat')

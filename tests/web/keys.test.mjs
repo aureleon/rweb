@@ -890,6 +890,20 @@ test('the phone list has a row per tab, in Rex\'s order, opening Rex\'s focused 
   assert.equal(K.tabOf(K.phoneTabs(s), 'q'), null);
 });
 
+test('a Rex-generated window label yields to the pane name', () => {
+  const id = 'window:01234567-89ab-cdef-0123-456789abcdef';
+  const w = {id, label: '', panes: [{b: 'b'}]};
+  const s = {blocks: [{id: 'b', label: 'Build', window: id}], windows: [w]};
+  for (const [label, expected] of [
+    ['Window 89abcdef', 'Build'],
+    ['Window 1234abcd', 'Window 1234abcd'],
+    ['Release checks', 'Release checks'],
+  ]) {
+    w.label = label;
+    assert.equal(K.phoneTabs(s)[0].label, expected);
+  }
+});
+
 test('session search and host labels', () => {
   assert.equal(K.matchesFilter('', 'x'), true);
   assert.equal(K.matchesFilter('Cod wo', 'code', 'work'), true);
