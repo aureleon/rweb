@@ -698,7 +698,7 @@ function renderHost() {
   const host = hostName();
   $('list-title').textContent = host;
   $('crumb-host').textContent = host;
-  $('ph-host').textContent = host;
+  $('ph-host').textContent = currentInfo() ? host : '';
 }
 function actionable(a) { return !!a && (a.kind === 'error' || a.kind === 'blocked'); }
 function updateTitleAndAlertDots() {
@@ -1447,11 +1447,10 @@ function paneSignal(sid, bid) {
   return a ? {state: a.kind} : null;
 }
 const signalNames = {blocked: 'Needs input', error: 'Failed', failed: 'Failed', passed: 'Passed', done: 'Done', working: 'Working', bell: 'Terminal bell', notify: 'Notification'};
-function markPane(button, sid, bid) {
-  const signal = paneSignal(sid, bid);
+function markPane(button, sid, bid, signal = paneSignal(sid, bid)) {
   if (!signal) { button.removeAttribute('aria-description'); button.removeAttribute('title'); button.classList.remove('needs-input'); return; }
-  const a = state.alerts.get(K.alertKey(sid, bid));
-  const label = [signalNames[signal.state], ['passed', 'failed'].includes(signal.state) ? 'pane process exited ' + signal.exit_code : '', a?.body].filter(Boolean).join(' · ');
+  const alert = state.alerts.get(K.alertKey(sid, bid));
+  const label = [signalNames[signal.state], ['passed', 'failed'].includes(signal.state) ? 'pane process exited ' + signal.exit_code : '', alert?.kind === signal.state ? alert.body : ''].filter(Boolean).join(' · ');
   const dot = el('span', 'sdot ' + signal.state); dot.setAttribute('aria-hidden', 'true'); button.prepend(dot);
   button.setAttribute('aria-description', label); button.title = label;
   button.classList.toggle('needs-input', signal.state === 'error' || signal.state === 'blocked');
@@ -1598,12 +1597,15 @@ function pickHost(id) {
   closePop(); renderAll();
 }
 $('host-picker').onclick = () => openPop($('host-picker'), pop => {
-  pop.append(el('div', 'host-menu-title', 'Browse sessions on'));
+  const selected = hostId(browsingHost());
   for (const [i, host] of state.hosts.entries()) {
-    const id = hostId(host), row = item(pop, host.name, () => pickHost(id));
-    row.setAttribute('role', 'menuitemradio'); row.setAttribute('aria-checked', String(id === hostId(browsingHost())));
+    const id = hostId(host), local = i === 0, row = item(pop, '', () => pickHost(id));
+    const icon = hostTypeIcon(local), dot = hostConnectionDot(host);
+    row.setAttribute('role', 'menuitemradio');
+    row.setAttribute('aria-checked', String(id === selected));
+    row.setAttribute('aria-label', `${host.name} ${icon.getAttribute('aria-label')}, ${dot.getAttribute('aria-label')}`);
     row.classList.add('host-choice');
-    row.append(el('small', 'host-meta', host.down ? 'Offline' : i === 0 ? 'Local' : 'Remote'));
+    row.append(dot, icon, el('span', 'host-choice-name', host.name));
   }
 });
 function sessionPath(s) { return multiHost() && s.host ? `${hostLabel(s.host)} › ${s.label}` : s.label; }
@@ -1667,6 +1669,12 @@ function renderSessionTree() {
   $('list-search').placeholder = many ? 'Search all hosts' : 'Search sessions';
   $('list-search').setAttribute('aria-label', many ? 'Search sessions and terminals across all hosts' : 'Search sessions and terminals');
   if (many) {
+    const icon = $('browse-host-icon'), local = scope === state.hosts[0];
+    const kind = local ? 'local' : 'remote';
+    if (icon.dataset.kind !== kind) {
+      icon.replaceChildren(hostTypeIcon(local));
+      icon.dataset.kind = kind;
+    }
     $('browse-host').textContent = scope.name;
     $('host-picker').setAttribute('aria-label', 'Switch host: ' + scope.name);
     $('host-picker').title = 'Browse hosts (currently ' + scope.name + ')';
@@ -1801,13 +1809,22 @@ function blockLabel(s, id) { const b = s.blocks.find(x => x.id === id); return b
 function renderPhoneChrome() {
   const ct = isPhone() ? currentTab() : null;
   $('pill').hidden = !ct || $('pane').hidden;
-  if (!ct || !ct.tab) { $('ph-tab').textContent = ''; $('ph-ses').textContent = ''; $('ph-title').removeAttribute('aria-description'); return; }
-  const {info, tab} = ct;
-  $('ph-tab').textContent = info.b.label;
-  markPane($('ph-tab'), info.s.id, info.b.id);
-  const desc = $('ph-tab').getAttribute('aria-description');
-  if (desc) $('ph-title').setAttribute('aria-description', desc); else $('ph-title').removeAttribute('aria-description');
-  $('ph-ses').textContent = tab.label === info.b.label ? info.s.label : `${info.s.label} · ${tab.label}`;
+  const info = ct?.info, tab = ct?.tab;
+  $('ph-tab').textContent = info?.b.label || '';
+  $('ph-ses').textContent = info?.s.label || '';
+  const status = $('ph-status');
+  const signal = info && paneSignal(info.s.id, info.b.id);
+  status.replaceChildren();
+  status.hidden = !signal || signal.state === 'bell' || signal.state === 'notify';
+  if (status.hidden) {
+    status.removeAttribute('aria-label');
+    status.removeAttribute('aria-description');
+    status.removeAttribute('title');
+  } else {
+    markPane(status, info.s.id, info.b.id, signal);
+    status.setAttribute('aria-label', signalNames[signal.state]);
+  }
+  if (!tab) return;
   const marks = $('pill-marks'); marks.replaceChildren();
   marks.hidden = tab.blocks.length < 2;
   tab.blocks.forEach((id, i) => {
@@ -2679,7 +2696,10 @@ function applyView(force) {
   if (changed) {
     if (phone) phoneShow(state.current && prev && prev.view === 'phone' ? phoneScreen() : (state.current ? 'term' : 'list'));
     else showList(K.listOpenAtStart(next, LS.get('list', null), LS.get('listTablet', null)));
-    if (!prev || prev.view !== next.view) renderTree();
+    if (!prev || prev.view !== next.view) {
+      renderTree();
+      renderPhoneChrome();
+    }
   }
   updateControls(); requestAnimationFrame(layout);
 }
@@ -3124,6 +3144,14 @@ function hostTypeIcon(local) {
   icon.append(title, path);
   return icon;
 }
+function hostConnectionDot(host) {
+  const dot = el('span', host.down ? 'dot offline' : 'dot good');
+  const status = host.down ? 'Offline' : 'Connected';
+  dot.setAttribute('role', 'img');
+  dot.setAttribute('aria-label', status);
+  dot.title = status;
+  return dot;
+}
 function showHostManager() {
   if (!state.manageHosts || !bridgeAvailable()) return;
   $('manage-hosts').focus();
@@ -3162,12 +3190,7 @@ function renderManagedHosts() {
   const rows = state.hosts.map((host, i) => {
     const row = el('li');
     const name = el('span', 'host-manager-name');
-    const dot = el('span', host.down ? 'dot offline' : 'dot good');
-    const status = host.down ? 'Offline' : 'Connected';
-    dot.setAttribute('role', 'img');
-    dot.setAttribute('aria-label', status);
-    dot.title = status;
-    name.append(dot, hostTypeIcon(i === 0), el('strong', '', host.name));
+    name.append(hostConnectionDot(host), hostTypeIcon(i === 0), el('strong', '', host.name));
     row.append(name);
     if (i > 0) {
       const id = hostId(host), actions = el('div', 'host-manager-actions');
