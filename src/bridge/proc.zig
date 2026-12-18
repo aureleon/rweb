@@ -26,6 +26,8 @@ pub const Options = struct {
     timeout_ms: u32,
     /// The most the program may print on standard output, and the most on standard error.
     output_max: usize,
+    /// POSIX: close this program's process group when the bridge exits, even by _exit.
+    end_with_parent: bool = false,
 };
 
 pub const Result = struct {
@@ -40,7 +42,7 @@ pub const Error = error{ Timeout, StreamTooLong, WaitFailed } || std.process.Spa
 pub fn run(gpa: Allocator, io: Io, options: Options) Error!Result {
     if (comptime is_windows) return proc_win.run(gpa, io, options, Result, Error);
     const end_ms = nowMs(io) + options.timeout_ms;
-    var child = try std.process.spawn(io, .{
+    const opts: std.process.SpawnOptions = .{
         .argv = options.argv,
         .stdin = .ignore,
         .stdout = .pipe,
@@ -48,7 +50,8 @@ pub fn run(gpa: Allocator, io: Io, options: Options) Error!Result {
         // Own process group (`pgid = 0` -> child's own PID), so killing `-pid` stops any
         // descendants a wrapper script left holding the pipes open.
         .pgid = 0,
-    });
+    };
+    var child = if (options.end_with_parent) try spawnGuarded(gpa, io, opts) else try std.process.spawn(io, opts);
     defer end(&child, io);
 
     var buffer: Io.File.MultiReader.Buffer(2) = undefined;
@@ -72,6 +75,30 @@ pub fn run(gpa: Allocator, io: Io, options: Options) Error!Result {
     errdefer gpa.free(stdout);
     const stderr = try readers.toOwnedSlice(1);
     return .{ .term = term, .stdout = stdout, .stderr = stderr };
+}
+
+// stdin is a liveness pipe. Keep the writer until cleanup. Only the watcher
+// reads it, and _exit closes the writer even when Zig defers cannot run.
+// The watcher signals its own private process group, not a recorded PID that
+// might have been reused. exec preserves the actual program's exit status.
+const guard =
+    \\exec 3<&0
+    \\(IFS= read -r unused; kill -KILL 0) <&3 3<&- >/dev/null 2>&1 &
+    \\exec "$@" </dev/null 3<&-
+;
+
+pub fn spawnGuarded(gpa: Allocator, io: Io, options: std.process.SpawnOptions) (Allocator.Error || std.process.SpawnError)!std.process.Child {
+    if (comptime is_windows) @compileError("spawnGuarded needs a POSIX process group");
+    const prefix = [_][]const u8{ "/bin/sh", "-c", guard, "rweb-child" };
+    const argv = try gpa.alloc([]const u8, prefix.len + options.argv.len);
+    defer gpa.free(argv);
+    @memcpy(argv[0..prefix.len], &prefix);
+    @memcpy(argv[prefix.len..], options.argv);
+    var opts = options;
+    opts.pgid = 0;
+    opts.stdin = .pipe;
+    opts.argv = argv;
+    return std.process.spawn(io, opts);
 }
 
 fn nowMs(io: Io) i64 {
@@ -127,6 +154,45 @@ fn sh(script: []const u8, timeout_ms: u32, output_max: usize) Error!Result {
 fn free(r: Result) void {
     testing.allocator.free(r.stdout);
     testing.allocator.free(r.stderr);
+}
+
+test "guarded helpers preserve the actual program's output and exit status" {
+    if (comptime is_windows) return error.SkipZigTest;
+    const r = try run(testing.allocator, testing.io, .{
+        .argv = &.{ "/bin/sh", "-c", "printf reply; exit 7" },
+        .end_with_parent = true,
+        .timeout_ms = 5_000,
+        .output_max = 100,
+    });
+    defer free(r);
+    try testing.expect(r.term == .exited and r.term.exited == 7);
+    try testing.expectEqualStrings("reply", r.stdout);
+}
+
+test "guarded helpers: loss of the bridge pipe ends a live process group" {
+    if (comptime is_windows) return error.SkipZigTest;
+    const io = testing.io;
+    // The helper and its child both hold stdout open and ignore TERM. A read
+    // of EOF after closing the liveness pipe proves neither kept running.
+    var child = try spawnGuarded(testing.allocator, io, .{
+        .argv = &.{ "/bin/sh", "-c", "trap '' TERM; sleep 60 & printf R; wait" },
+        .stdout = .pipe,
+        .stderr = .ignore,
+    });
+    defer end(&child, io);
+    var buffer: Io.File.MultiReader.Buffer(1) = undefined;
+    var readers: Io.File.MultiReader = undefined;
+    readers.init(testing.allocator, io, buffer.toStreams(), &.{child.stdout.?});
+    defer readers.deinit();
+    const timeout: Io.Timeout = .{ .duration = .{ .raw = .fromMilliseconds(5_000), .clock = .awake } };
+    try readers.fill(1, timeout);
+    try testing.expectEqualStrings("R", readers.reader(0).buffered());
+    child.stdin.?.close(io);
+    child.stdin = null;
+    try readers.fillRemaining(timeout);
+    try readers.checkAnyError();
+    const status = try waitUntil(&child, io, nowMs(io) + 5_000);
+    try testing.expect(status == .signal and status.signal == .KILL);
 }
 
 test "run: output, standard error and the exit code of a program that ends" {
