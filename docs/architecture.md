@@ -298,6 +298,11 @@ The focused pane uses the main WebSocket. With wterm and enough space, tablet an
 
 The browser keeps its last terminal in `sessionStorage` for each tab. Device preferences, including the host alias, use `localStorage`. The alias is a display label, not an address or access rule. **Find in this pane** searches pages of retained renderer rows locally. It sends neither a command to the shell nor a history request to Rex.
 
+The hub reads program status for known panes and sends `attention` snapshots independently of
+live `alert` events. A snapshot can report incomplete coverage or pending reads. The browser
+restores the current blocked and error indicators when it reconnects and reserves notifications
+for live events.
+
 ## Input, from the browser to Rex
 
 ```mermaid
@@ -324,7 +329,7 @@ Browser to rweb: `pane` (secondary read-only pane socket), `tree`, `open`, `clos
 logged only with `--debug-input`). rweb to browser: `tree` (including per-window splits, panes, and floating
 `layers`), `opened`, `theme`, `exited`, `closed`, `alert` (waiting-for-input, bell and OSC 9/777 notifications
 across all sessions via `event_scope: "all"` and `alert.zig`, sanitized and rate-limited per terminal and
-hub-wide),
+hub-wide), `attention` (silent snapshot of current blocked/error panes, with pending/partial coverage),
 `session_created` (the new session and terminal IDs returned to the requester), `mode` (what this page may do, `version`, this rweb's, and `update`, a newer release), `rex` (Rex
 up or down), `info`, `text`, `clip`, `peek`, `ls`, `xfer`, `notice`, `error`, `pong`; a resize reaches the
 page as a fresh redraw. Every message is bounded and validated; the full list is at the top of

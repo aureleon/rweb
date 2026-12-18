@@ -40,6 +40,7 @@ const state = {
   restore: null,                          // {attempt, timer}: `current` is being restored (see `openRetry`)
   alerts: new Map(),                      // alertKey(session, block) -> {session, block, kind, detail, title, body, at}
   alertLastFire: new Map(),               // alertKey(session, block) -> {kind, at} for client cooldown
+  attentionOnly: false, attentionSnapshot: false, attentionPending: true, attentionPartial: false,
   hostAlias: K.cleanAlertText(LS.get('hostAlias', ''), 48),
   alertSound: LS.get('alertSound', true) !== false,
   alertNotify: LS.get('alertNotify', false) === true,
@@ -697,14 +698,15 @@ function scheduleAlertRender() {
   });
 }
 
-function clearAlert(session, block) {
+function clearAlert(session, block, resolved = false) {
   const key = K.alertKey(session, block);
+  if (!resolved && actionable(state.alerts.get(key))) return;
   if (!state.alerts.delete(key)) return;
   scheduleAlertRender();
 }
 
 function clearAllAlerts() {
-  if (!state.alerts.size) return;
+  state.attentionSnapshot = false; state.attentionPending = true; state.attentionPartial = false;
   state.alerts.clear();
   scheduleAlertRender();
 }
@@ -739,23 +741,39 @@ function fireDesktopNotification(a, summary) {
   } catch {}
 }
 
+function storeAlert(m, summary) {
+  state.alerts.set(K.alertKey(m.session, m.block), {
+    session: m.session, block: m.block, kind: m.kind, detail: m.detail || null,
+    title: summary.title, body: summary.body,
+  });
+}
+function reconcileAttention(m) {
+  if (!Array.isArray(m.items)) return;
+  state.attentionSnapshot = true; state.attentionPending = m.pending === true; state.attentionPartial = m.truncated === true;
+  for (const [key, a] of state.alerts) if (actionable(a)) state.alerts.delete(key);
+  for (const a of m.items) {
+    if (!actionable(a) || !a.session || !a.block) continue;
+    storeAlert(a, K.alertSummary(a, termLabels(a.session, a.block)));
+  }
+  scheduleAlertRender();
+}
 function onAlert(m) {
   if (!m) return;
   if (m.kind === 'reset') { clearAllAlerts(); return; }
   if (!m.session || !m.block) return;
   const key = K.alertKey(m.session, m.block);
-  if (m.kind === 'clear') { clearAlert(m.session, m.block); return; }
+  // A live clear can remove just one of several records for the pane. Once the
+  // bridge supplies snapshots, only its reconciled state resolves a waiting pane.
+  if (m.kind === 'clear') { clearAlert(m.session, m.block, !state.attentionSnapshot); return; }
   if (state.tree.length > 0 && !knownInTree(m.session, m.block)) return;
   const fire = K.shouldFireAlert(m.kind, {sound: state.alertSound, notify: state.alertNotify});
   if (!fire.visual) return;
   const now = Date.now();
   const allowed = K.alertCooldownOk(state.alertLastFire, key, m.kind, now);
-  if (!allowed && state.alerts.has(key)) return;
   const summary = K.alertSummary(m, termLabels(m.session, m.block));
-  state.alerts.set(key, {
-    session: m.session, block: m.block, kind: m.kind, detail: m.detail || null,
-    title: summary.title, body: summary.body, at: now,
-  });
+  // A bell can notify without replacing the reason a program is blocked. Cooldowns
+  // govern interruptions, not the current status shown in the sidebar.
+  if (actionable(m) ? !state.attentionSnapshot : !actionable(state.alerts.get(key))) storeAlert(m, summary);
   scheduleAlertRender();
   if (!allowed) return;
   if (!sameTerm(m, state.current)) {
@@ -971,9 +989,22 @@ function handleMessage(m) {
     case 'info':
       if (ready() && K.aboutTerm(m, state.current)) {
         state.info = m;
+        // Reconcile any stale blocked/error alert badge for the active terminal against live info.
+        const curKey = K.alertKey(state.current.session, state.current.block);
+        const curAlert = state.alerts.get(curKey);
+        if (!state.attentionSnapshot && actionable(curAlert) && ['working', 'idle', 'done'].includes(m.state)) {
+          clearAlert(state.current.session, state.current.block, true);
+        } else if (!state.attentionSnapshot && actionable({kind: m.state})) {
+          const a = {...state.current, kind: m.state, detail: m.status_kind, msg: m.status_msg};
+          const summary = K.alertSummary(a, termLabels(a.session, a.block));
+          if (!curAlert || curAlert.kind !== a.kind || curAlert.detail !== (a.detail || null) || curAlert.body !== summary.body) {
+            storeAlert(a, summary); scheduleAlertRender();
+          }
+        }
         renderInfo();
       }
       break;
+    case 'attention': reconcileAttention(m); break;
     case 'alert': onAlert(m); break;
     case 'exited': if (ready()) { state.exited = m.code; renderStatus(); } break;
     // A late `closed` for a terminal the page has left since is not about the one it shows (H3).
@@ -1254,7 +1285,49 @@ function paneGesture(button, open) {
     typing = false;
   };
 }
-function renderTree() {
+function renderTree() { renderSessionTree(); renderAttention(); }
+function renderAttention() {
+  const list = $('attention-list'), toggle = $('attention-toggle');
+  const pending = [...state.alerts.values()].filter(actionable);
+  const counts = new Map();
+  for (const a of pending) counts.set(a.session, (counts.get(a.session) || 0) + 1);
+  for (const fold of $('tree').querySelectorAll('[data-fold][aria-expanded="false"]')) {
+    const n = counts.get(fold.dataset.fold);
+    if (n) {
+      const badge = el('span', 'waiting-count', String(n)); badge.title = n + ' needing attention';
+      fold.after(badge); fold.setAttribute('aria-description', badge.title);
+    }
+  }
+  toggle.classList.toggle('has-waiting', pending.length > 0);
+  $('attention-count').textContent = String(pending.length);
+  toggle.setAttribute('aria-pressed', String(state.attentionOnly));
+  list.hidden = !state.attentionOnly; $('tree').hidden = state.attentionOnly;
+  $('rail-heading').textContent = state.attentionOnly ? 'Panes needing attention' : 'Sessions';
+  if (!state.attentionOnly) { list.replaceChildren(); return; }
+  const focused = list.contains(document.activeElement) ? document.activeElement.dataset.target : null;
+  const frag = document.createDocumentFragment(), q = $('list-search').value;
+  let back = null;
+  for (const a of pending) {
+    const s = state.tree.find(s => s.id === a.session), b = s?.blocks.find(b => b.id === a.block);
+    if (!b) continue;
+    const windowLabel = K.windowOf(s, b.id)?.label;
+    const path = [s.label, ...(windowLabel && windowLabel !== b.label ? [windowLabel] : []), b.label].join(' › ');
+    const reason = a.kind === 'error' ? 'Program error' : K.detailLabel(a.detail);
+    if (!K.matchesFilter(q, path, reason, a.body)) continue;
+    const row = el('button', 'attention-row'); row.type = 'button'; row.dataset.target = K.alertKey(s.id, b.id);
+    row.append(el('strong', '', path), el('span', '', a.body && a.body !== reason ? reason + ': ' + a.body : reason));
+    if (sameTerm(a, state.current)) row.setAttribute('aria-current', 'true');
+    row.onclick = () => { if (knownInTree(s.id, b.id)) openBlock(s.id, b.id, false, true); };
+    frag.append(row); if (row.dataset.target === focused) back = row;
+  }
+  const status = !link.healthy || !state.rexUp ? 'Waiting for connection.'
+    : state.attentionPartial ? 'Only part of this workspace has status coverage.'
+    : state.attentionPending ? 'Waiting for pane status…' : '';
+  if (status || !frag.childElementCount) frag.append(el('div', 'dim pempty', status || (q.trim() ? 'No matching panes.' : 'No panes currently need attention.')));
+  list.replaceChildren(frag);
+  if (focused) (back || toggle).focus({preventScroll: true});
+}
+function renderSessionTree() {
   const root = $('tree'); root.replaceChildren();
   if (isPhone()) { renderPhoneTree(root); return; }
   const q = $('list-search').value.trim(), folded = new Set(LS.get('folded', []));
@@ -2455,8 +2528,10 @@ function renderUpdate() {
 $('more').onclick = () => openPop($('more'), isPhone() ? phoneMore : buildMore);
 $('list-settings').onclick = () => showSettings($('list-settings'));
 $('list-eye').onclick = () => { if (!state.locked) send({t: 'observe', on: !state.observe}); };
+$('attention-toggle').onclick = () => { state.attentionOnly = !state.attentionOnly; renderTree(); };
 $('list-search').oninput = () => renderTree();
 $('find-terminal').onclick = () => {
+  if (state.attentionOnly) { state.attentionOnly = false; renderTree(); }
   setList(true); $('list-search').focus();
 };
 // Keep terminal actions in More. Both views share the settings dialog.
