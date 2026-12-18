@@ -137,13 +137,17 @@ button {
   min-height: 30px;
   cursor: pointer;
 }
-button:hover:not(:disabled) { background: var(--control-hover); border-color: var(--line); }
+@media (hover: hover) {
+  button:hover:not(:disabled) { background: var(--control-hover); border-color: var(--line); }
+}
 button:active:not(:disabled) { background: var(--control-active); }
 button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 button:disabled { opacity: .4; cursor: default; }
 button[aria-pressed="true"], button.on { background: var(--accent-container); border-color: var(--accent); color: var(--accent); }
 button.icon { width: 32px; height: 32px; min-width: 32px; padding: 0; border: 1px solid transparent; background: transparent; border-radius: 6px; font-size: 15px; line-height: 1; color: var(--dim); }
-button.icon:hover:not(:disabled) { color: var(--fg); background: var(--control-hover); border-color: transparent; }
+@media (hover: hover) {
+  button.icon:hover:not(:disabled) { color: var(--fg); background: var(--control-hover); border-color: transparent; }
+}
 .dim { color: var(--dim); }
 .spacer { flex: 1; }
 
@@ -177,7 +181,9 @@ button.icon:hover:not(:disabled) { color: var(--fg); background: var(--control-h
 #browse-host { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 #list-head #new-session { flex: none; min-height: 30px; padding: 0 7px; gap: 5px; color: var(--dim); font-size: 12px; }
 #list-head #new-session svg { width: 14px; height: 14px; }
-#list-head #new-session:hover:not(:disabled) { color: var(--fg); }
+@media (hover: hover) {
+  #list-head #new-session:hover:not(:disabled) { color: var(--fg); }
+}
 :root[data-view="phone"] #list-head :is(#new-session,#host-picker) { min-height: 44px; }
 :root[data-view="phone"] #list-head #new-session { min-width: 44px; }
 .host-menu-title, .search-host { margin: 0; padding: 6px 10px; font-size: 12px; font-weight: 550; color: var(--dim); }
@@ -227,7 +233,10 @@ button.icon:hover:not(:disabled) { color: var(--fg); background: var(--control-h
 .rail-tools .rail-search svg { width: 15px; }
 #new-session, .rail-search { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 0 10px; border: 0; border-radius: 8px; background: transparent; text-align: left; }
 #new-session { font-weight: 550; }
-#new-session:hover:not(:disabled), .rail-search:hover, .rail-search:focus-within { background: var(--control-hover); }
+@media (hover: hover) {
+  #new-session:hover:not(:disabled), .rail-search:hover { background: var(--control-hover); }
+}
+.rail-search:focus-within { background: var(--control-hover); }
 .rail-search { color: var(--dim); }
 .rail-search svg, #new-session svg { flex: none; }
 .rail-search:focus-within { outline: 2px solid var(--accent); outline-offset: -2px; }
@@ -469,7 +478,9 @@ button.icon:hover:not(:disabled) { color: var(--fg); background: var(--control-h
   display: inline-flex;
   align-items: center;
 }
-.pane-tab:hover:not([aria-current="true"]) { background: var(--control-hover); color: var(--fg); border-color: transparent; }
+@media (hover: hover) {
+  .pane-tab:hover:not([aria-current="true"]) { background: var(--control-hover); color: var(--fg); border-color: transparent; }
+}
 .pane-tab[aria-current="true"] {
   background: var(--selected);
   border-color: var(--selected-border);
@@ -497,7 +508,9 @@ button.icon:hover:not(:disabled) { color: var(--fg); background: var(--control-h
   font-size: 15px;
   line-height: 1;
 }
-#tab-add:hover:not(:disabled) { color: var(--fg); background: var(--control-hover); border-color: transparent; }
+@media (hover: hover) {
+  #tab-add:hover:not(:disabled) { color: var(--fg); background: var(--control-hover); border-color: transparent; }
+}
 .menu-trigger {
   flex: none; display: inline-flex; align-items: center; gap: 6px; padding: 0 9px;
   min-height: 30px; white-space: nowrap; font-size: 12px; font-weight: 550;
@@ -545,7 +558,9 @@ button.icon:hover:not(:disabled) { color: var(--fg); background: var(--control-h
 #empty h1 { font-size: clamp(24px, 3vw, 36px); font-weight: 600; letter-spacing: -.045em; line-height: 1.12; margin: 14px 0 10px; }
 #empty p { margin: auto; max-width: 35ch; overflow-wrap: anywhere; color: var(--dim); font-size: 14px; line-height: 1.5; }
 #find-terminal, #empty-create { margin-top: 20px; padding: 0 16px; min-height: 36px; border: 0; border-radius: 20px; color: var(--term-bg); background: var(--fg); font-weight: 550; }
-#find-terminal:hover, #empty-create:hover { background: color-mix(in srgb, var(--fg) 88%, var(--term-bg)); }
+@media (hover: hover) {
+  #find-terminal:hover, #empty-create:hover { background: color-mix(in srgb, var(--fg) 88%, var(--term-bg)); }
+}
 #pane {
   flex: 1;
   min-height: 0;
@@ -591,7 +606,9 @@ button.icon:hover:not(:disabled) { color: var(--fg); background: var(--control-h
 #keys button[data-tone="primary"] { font-weight: 600; color: var(--accent); background: var(--accent-container); border-color: var(--accent); border-color: color-mix(in srgb, var(--accent) 48%, var(--line-subtle)); }
 #keys button[data-tone="danger"] { font-weight: 600; color: var(--bad); background: var(--bad-banner-bg); border-color: var(--bad-banner-line); }
 #keys button[data-tone="warn"] { font-weight: 600; color: var(--banner-fg); background: var(--banner-bg); border-color: var(--banner-line); }
-#keys button[data-tone]:hover:not(:disabled) { filter: brightness(1.08); }
+@media (hover: hover) {
+  #keys button[data-tone]:hover:not(:disabled) { filter: brightness(1.08); }
+}
 #keys button[aria-pressed="true"] { background: var(--accent-solid); border-color: var(--accent-solid); color: var(--accent-on-solid); }
 #keys-more button { flex: none; }
 @media (pointer: coarse) { #keys:not([hidden]) { display: flex; } }
@@ -651,7 +668,9 @@ button.icon:hover:not(:disabled) { color: var(--fg); background: var(--control-h
   padding: 0 11px;
   border-radius: 6px;
 }
-.pop button:hover:not(:disabled) { background: var(--control-hover); }
+@media (hover: hover) {
+  .pop button:hover:not(:disabled) { background: var(--control-hover); }
+}
 .pop button .hint { display: block; color: var(--dim); font-size: 11px; margin-top: 1px; }
 .pop button:has(.hint) { height: auto; padding-top: 6px; padding-bottom: 6px; }
 .pop .sizer { display: flex; align-items: center; gap: 6px; padding: 3px 10px; font-size: 13px; }
@@ -698,7 +717,9 @@ dialog::backdrop { background: var(--scrim); }
 .settings-group > button, .settings-group .sizer, .settings-group .setting-choice { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 38px; padding: 6px 12px; border: 0; border-radius: 2px; background: var(--control); text-align: left; }
 .settings-group > h3 + :is(button, label, .sizer) { border-top-left-radius: 10px; border-top-right-radius: 10px; }
 .settings-group > :is(button, label, .sizer):is(:last-child, :has(+ .status-key)) { border-bottom-left-radius: 10px; border-bottom-right-radius: 10px; }
-.settings-group > button:hover:not(:disabled) { background: var(--control-hover); }
+@media (hover: hover) {
+  .settings-group > button:hover:not(:disabled) { background: var(--control-hover); }
+}
 .settings-group .sizer > span:first-child { flex: 1; }
 .settings-group .setting-choice { justify-content: space-between; margin: 0; font: inherit; color: inherit; }
 .setting-choice { position: relative; }
@@ -789,13 +810,22 @@ dialog input, dialog textarea {
 #xf-bar button { width: 34px; padding: 0; flex: none; }
 #xf-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 12px ui-monospace, "SF Mono", Menlo, monospace; }
 #xf-tools { display: flex; align-items: center; gap: 10px; padding: 0 12px 8px; }
-#xf-tools input[type="search"] { flex: 1; height: 34px; padding: 0 10px; font-size: 13px; }
+#xf-tools input[type="search"] { flex: 1; height: 34px; padding: 0 10px; }
+:root[data-view="phone"] { --touch-field-font: 16px; }
+@media (pointer: coarse) {
+  :root { --touch-field-font: 16px; }
+}
+/* iOS WebKit zooms when focusing smaller editable fields. Keep pinch zoom available. */
+#list-search, dialog :is(input:not([type="checkbox"]), select, textarea) { font-size: var(--touch-field-font, 1em); }
 #xf-hidden-l { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 13px; color: var(--dim); white-space: nowrap; }
 #xf-hidden-l input { width: auto; }
 #xf-list { flex: 1; min-height: 0; overflow-y: auto; border-top: 1px solid var(--line-subtle); padding: 4px 6px; }
 #xf-list[aria-busy="true"] { opacity: .5; }
 .xf-row { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 38px; border: 0; background: none; text-align: left; padding: 0 10px; font-size: 13px; border-radius: 7px; }
-.xf-row:hover, .xf-row:active { background: var(--control-hover); }
+@media (hover: hover) {
+  .xf-row:hover { background: var(--control-hover); }
+}
+.xf-row:active { background: var(--control-hover); }
 .xf-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .xf-row.dir .xf-name { font-weight: 600; }
 .xf-ico { flex: none; width: 20px; text-align: center; }
@@ -834,7 +864,9 @@ dialog input, dialog textarea {
 #notice .alert-head { font-size: 11px; font-weight: 600; opacity: .85; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #notice .alert-msg { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #notice .alert-open { flex: none; height: 26px; min-height: 0; padding: 0 10px; font-size: 12px; background: var(--raised); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; }
-#notice .alert-open:hover { background: var(--control-hover); }
+@media (hover: hover) {
+  #notice .alert-open:hover { background: var(--control-hover); }
+}
 #more, #menu { position: relative; }
 #more.has-update::after { content: ""; position: absolute; top: 5px; right: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
 :root:not([data-view="phone"]) #menu.has-alert::after { content: ""; position: absolute; top: 5px; right: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--warn); }
@@ -850,7 +882,9 @@ dialog input, dialog textarea {
 :root:not([data-view="phone"]) .nav-kicker { display: block; margin-left: 33px; font-size: 11px; font-weight: 550; color: var(--dim); }
 :root:not([data-view="phone"]) #list-head :is(#list-brand,#host-picker) { font-size: 17px; line-height: 1.2; letter-spacing: -.035em; min-height: 24px; }
 :root:not([data-view="phone"]) #new-session { background: var(--paper); border: 1px solid var(--hairline); border-radius: 8px; color: var(--fg); }
-:root:not([data-view="phone"]) #new-session:hover:not(:disabled) { background: var(--selected); }
+@media (hover: hover) {
+  :root:not([data-view="phone"]) #new-session:hover:not(:disabled) { background: var(--selected); }
+}
 :root:not([data-view="phone"]) .rail-tools { padding: 4px var(--rail-inset) 8px; }
 :root:not([data-view="phone"]) .rail-search {
   min-height: 36px; background: var(--paper); border-color: var(--hairline); border-radius: 10px;
@@ -861,7 +895,9 @@ dialog input, dialog textarea {
 .session > .name .label { min-height: 32px; font-size: 14px; letter-spacing: -.012em; }
 :root:not([data-view="phone"]) #bar { background: transparent; gap: 10px; padding-inline: var(--frame-gap); }
 :root:not([data-view="phone"]) #more { border-color: var(--hairline); background: var(--paper); }
-:root:not([data-view="phone"]) #more:hover { background: var(--selected); }
+@media (hover: hover) {
+  :root:not([data-view="phone"]) #more:hover { background: var(--selected); }
+}
 :root:not([data-view="phone"]) #console {
   margin: 0 var(--frame-gap) var(--frame-gap) 0;
   border: 1px solid var(--hairline);
@@ -909,7 +945,9 @@ dialog input, dialog textarea {
 /* ---- the phone view: Rex for iOS's session list (docs/split-layout.md "Three views") ---- */
 #list-foot { display: flex; flex: none; justify-content: space-between; align-items: center; padding: 8px var(--rail-inset); border-top: 1px solid var(--hairline); }
 #list-foot .fab { min-height: 36px; display: inline-flex; align-items: center; gap: 8px; padding: 0 6px; border: 0; border-radius: 8px; background: transparent; }
-#list-foot .fab:hover { background: var(--control-hover); }
+@media (hover: hover) {
+  #list-foot .fab:hover { background: var(--control-hover); }
+}
 #list-foot .fab[aria-pressed="true"] { background: var(--accent-container); color: var(--accent); }
 .pop button.danger { color: var(--bad); }
 :root[data-view="phone"] #scrim { display: none !important; }
@@ -942,7 +980,6 @@ dialog input, dialog textarea {
   :root[data-view="phone"] .rail-section { margin-block: 4px; }
 }
 :root[data-view="phone"] #new-session, :root[data-view="phone"] .rail-search, :root[data-view="phone"] #list-foot .fab { min-height: 44px; }
-:root[data-view="phone"] #list-search { font-size: 16px; } /* Avoid zoom on iOS. */
 :root[data-view="phone"] #tree {
   --rail-action-size: 44px;
   --phone-action-gap: 6px;
