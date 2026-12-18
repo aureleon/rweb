@@ -70,14 +70,14 @@ pub const Entry = struct {
     /// back invalidates an upload started before the switch).
     viewer_id: u64 = 0,
     view_gen: u64 = 0,
-    /// Download: the endpoint of the Rex control that issued the ticket. Borrowed from the hub.
-    socket_path: []const u8 = "",
-    connector: ?rex.ws.Connector = null,
+    /// Download: the routing identity of the host that issued the ticket.
+    host: []u8 = &.{},
 
     pub fn deinit(e: *Entry, gpa: Allocator) void {
         gpa.free(e.name);
         gpa.free(e.session_id);
         gpa.free(e.block_id);
+        gpa.free(e.host);
     }
 };
 
@@ -171,6 +171,19 @@ pub const Registry = struct {
             if (r.items.items[i].viewer_id == id) {
                 var e = r.items.swapRemove(i);
                 e.deinit(r.gpa);
+            } else i += 1;
+        }
+    }
+
+    pub fn revokeHost(r: *Registry, host: []const u8) void {
+        r.mu.lockUncancelable(r.io);
+        defer r.mu.unlock(r.io);
+        var i: usize = 0;
+        while (i < r.items.items.len) {
+            const pending = &r.items.items[i];
+            if (pending.kind == .download and std.mem.eql(u8, pending.host, host)) {
+                var removed = r.items.swapRemove(i);
+                removed.deinit(r.gpa);
             } else i += 1;
         }
     }
@@ -925,7 +938,7 @@ pub fn checkPrivateDirFdDetailed(gpa: Allocator, io: Io, fd: posix.fd_t, problem
     try checkFdExtras(gpa, io, fd, uid, .private, problem);
 }
 
-fn checkPrivateFileFd(gpa: Allocator, io: Io, fd: posix.fd_t, p: ?*Problem) CheckError!void {
+pub fn checkPrivateFileFd(gpa: Allocator, io: Io, fd: posix.fd_t, p: ?*Problem) CheckError!void {
     const uid = myUid();
     const om = fdOwnerMode(fd) catch return error.StatFailed;
     noteFound(p, .private_file, om);

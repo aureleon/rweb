@@ -26,6 +26,7 @@ pub const Host = struct {
         strings: std.heap.ArenaAllocator,
         mu: Io.Mutex = .init,
         tunnel: ?Tunnel = null,
+        retired: std.atomic.Value(bool) = .init(false),
         // A reconnect carries this host's Rex token. Do not discover a new
         // socket after selecting one for the lifetime of this connector.
         remote_socket: ?[]u8 = null,
@@ -55,6 +56,18 @@ pub const Host = struct {
         return .{ .context = self.state, .dial = dial };
     }
 
+    /// Stop the SSH transport while callers still hold leases on the connector.
+    pub fn retire(self: *Host) void {
+        const s = self.state;
+        s.retired.store(true, .release);
+        s.mu.lockUncancelable(s.io);
+        defer s.mu.unlock(s.io);
+        if (comptime builtin.os.tag != .windows) if (s.tunnel) |*t| {
+            t.stop(s);
+            s.tunnel = null;
+        };
+    }
+
     pub fn deinit(self: *Host) void {
         const s = self.state;
         if (comptime builtin.os.tag != .windows) if (s.tunnel) |*t| t.stop(s);
@@ -68,12 +81,14 @@ pub const Host = struct {
     }
 
     fn dialWith(s: *State, io: Io, comptime connectLocal: anytype, comptime startTunnel: anytype) !rex.ws.Stream {
+        if (s.retired.load(.acquire)) return error.HostRemoved;
         switch (s.spec) {
             .local => |path| return connectLocal(s.gpa, io, path, null),
             .ssh => |ssh| {
                 if (comptime builtin.os.tag == .windows) return error.UnsupportedRexEndpoint;
                 try s.mu.lock(io);
                 defer s.mu.unlock(io);
+                if (s.retired.load(.acquire)) return error.HostRemoved;
                 if (s.tunnel) |*t| {
                     if (try t.alive()) return rex.ws.Stream.fromNet(try rex.ws.connectUnix(io, t.path));
                     t.stop(s);

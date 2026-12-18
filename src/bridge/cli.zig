@@ -95,6 +95,9 @@ pub const usage =
     \\                            known host key. Without a path, rweb looks for an existing personal
     \\                            socket but never starts Rex. Use @LABEL for a saved SSH endpoint.
     \\                            Direct HTTP(S) and bare network addresses are not supported.
+    \\  --enable-host-management  let authenticated browsers add, edit, or remove remote hosts
+    \\                            on Linux/macOS. Saves changes in <config>/managed-hosts.json.
+    \\                            Off by default; unavailable with --observe-only.
     \\  --max-transfer-mb N       the most one transfer may carry, either way (default 256)
     \\  --enable-lab              serve the transport and selection lab pages (diagnostics; off by default)
     \\  --debug-input             log what browsers send (typed text included): for testing a keyboard
@@ -118,7 +121,7 @@ pub const Command = enum { advanced, tailscale, ssh };
 
 pub const Parsed = struct {
     command: Command = .advanced,
-    /// `<config>`, for a layout.
+    /// `<config>`, for a layout or the managed host store.
     config_dir: ?[]const u8 = null,
     /// `rweb ssh`: the laptop's port in the printed `ssh -L` line.
     ssh_port: u16 = layout.default_ssh_port,
@@ -143,6 +146,7 @@ pub const Parsed = struct {
     upload_dir: ?[]const u8 = null,
     /// The further Rex servers, in order, each shown as its own folder (`--rex-host`).
     rex_hosts: []const RexHostArg = &.{},
+    enable_host_management: bool = false,
     max_transfer_mb: u32 = 256,
     own_addresses: []const []const u8 = &.{},
     allow_own_address: bool = false,
@@ -200,11 +204,14 @@ pub const Error = error{
     TwoOwners,
     UploadDirNeedsTransfer,
     TransferWithObserveOnly,
+    HostManagementUnsupported,
+    HostManagementWithObserveOnly,
+    HostManagementNeedsVerifiedOwner,
     /// `--allow-peer-uid` on a TCP listener, which has no peer to check.
     PeerUidOnTcp,
     /// `--backend-secret-file` on a unix socket, which has a real peer check instead.
     BackendSecretOnUnix,
-    /// `--port` or `--config-dir` without `tailscale` or `ssh`.
+    /// `--port` without a layout, or `--config-dir` without a layout or managed hosts.
     NeedsLayout,
     /// A layout needs `<config>` and neither HOME nor XDG_CONFIG_HOME says where it is.
     NoHome,
@@ -240,9 +247,12 @@ pub fn explain(e: Error) []const u8 {
         error.UnsupportedRexEndpoint => "use a local socket (a local named pipe on Windows), or SSH on Linux/macOS, including SSH over Tailscale. Direct HTTPS, HTTP, and bare network addresses are not supported",
         error.UploadDirNeedsTransfer => "--upload-dir needs --enable-file-transfer",
         error.TransferWithObserveOnly => "--enable-file-transfer cannot be used with --observe-only",
+        error.HostManagementUnsupported => "--enable-host-management is available on Linux and macOS",
+        error.HostManagementWithObserveOnly => "--enable-host-management cannot be used with --observe-only",
+        error.HostManagementNeedsVerifiedOwner => "--enable-host-management needs --backend-secret-file when an owner rule is used on loopback TCP",
         error.PeerUidOnTcp => "--allow-peer-uid is for a unix socket; a TCP port cannot tell who connects",
         error.BackendSecretOnUnix => "--backend-secret-file is for a TCP port; a unix socket checks who connects instead",
-        error.NeedsLayout => "--port and --config-dir go with `rweb tailscale` or `rweb ssh`",
+        error.NeedsLayout => "--port goes with `rweb tailscale` or `rweb ssh`; --config-dir also works with --enable-host-management",
         error.NoHome => "HOME (or LOCALAPPDATA / USERPROFILE on Windows) is not set, so rweb cannot tell where to keep its files; set it or pass --config-dir PATH",
         error.PortNeedsMac => "rweb tailscale takes --port on macOS and Windows only. On Linux it listens on a unix socket: a port would need a backend secret in the Tailscale Serve target, which other accounts on this machine can read. To use a port anyway, give --listen-tcp PORT and --backend-secret-file PATH",
         error.UnixListenerUnsupported => "a unix socket listener is not supported on Windows; use `rweb tailscale`, `rweb ssh`, or --listen-tcp PORT",
@@ -421,6 +431,8 @@ fn parseOptions(arena: Allocator, args: []const []const u8, env: layout.Env, dia
             if (!isAbsoluteFor(env.os, p.tailscale.?)) return error.NotAbsolute;
         } else if (eql(u8, a, "--observe-only")) {
             p.observe_only = true;
+        } else if (eql(u8, a, "--enable-host-management")) {
+            p.enable_host_management = true;
         } else if (eql(u8, a, "--no-update-check")) {
             p.update_check = false;
         } else if (eql(u8, a, "--debug-input")) {
@@ -431,11 +443,19 @@ fn parseOptions(arena: Allocator, args: []const []const u8, env: layout.Env, dia
     }
     diag.arg = "";
 
+    if (p.enable_host_management) {
+        if (env.os != .linux and env.os != .macos) return error.HostManagementUnsupported;
+        if (p.observe_only) return error.HostManagementWithObserveOnly;
+    }
+
     const sep = if (env.os == .windows) "\\" else "/";
 
     // ---- a layout fills in what was not given ----
     switch (p.command) {
-        .advanced => if (port != null or p.config_dir != null) return error.NeedsLayout,
+        .advanced => {
+            if (port != null or (!p.enable_host_management and p.config_dir != null)) return error.NeedsLayout;
+            if (p.enable_host_management) p.config_dir = try layout.configDir(arena, env, p.config_dir);
+        },
         .tailscale => {
             const tcp_layout = env.os.isDarwin() or env.os == .windows;
             // On Linux the layout is a unix socket; a port there is the advanced options' choice.
@@ -505,7 +525,10 @@ fn parseOptions(arena: Allocator, args: []const []const u8, env: layout.Env, dia
             if (p.owner == null and !p.owner_from_tailscale and p.token == null and p.token_file == null) p.random_token = true;
             // Any local process can send an owner's identity headers to a loopback port. The owner
             // rule is only worth having there when a secret path segment stands behind it.
-            if ((p.owner != null or p.owner_from_tailscale) and p.backend_secret_file == null and !p.allow_forgeable_loopback_identity) return error.NeedBackendSecret;
+            if ((p.owner != null or p.owner_from_tailscale) and p.backend_secret_file == null) {
+                if (!p.allow_forgeable_loopback_identity) return error.NeedBackendSecret;
+                if (p.enable_host_management) return error.HostManagementNeedsVerifiedOwner;
+            }
         },
     }
     if (p.owner != null and p.owner_from_tailscale) return error.TwoOwners;
@@ -611,6 +634,25 @@ test "reject unsupported network transports and unsafe host labels before listen
     try testing.expectError(error.BadRexHost, parseT(&.{ "--listen-tcp", "0", "--rex-host", "../build=/rex.sock" }));
     try testing.expectError(error.BadRexHost, parseT(&.{ "--listen-tcp", "0", "--rex-host", "build=@bad\nlabel" }));
     try testing.expectError(error.BadRexHost, parseT(&.{ "--listen-tcp", "0", "--rex-host", "build=ssh://-unsafe" }));
+}
+
+test "browser host management is opt-in, writable, and authenticated" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var d: Diag = .{};
+    const host_management = "--enable-host-management";
+    try testing.expect(!(try parseEnv(a, &.{"ssh"}, linux_env, &d)).run.enable_host_management);
+    const ssh = (try parseEnv(a, &.{ "ssh", host_management }, linux_env, &d)).run;
+    try testing.expect(ssh.enable_host_management);
+    try testing.expectEqualStrings("/home/me/.config/rweb", ssh.config_dir.?);
+    const custom = (try parseEnv(a, &.{ "--listen-tcp", "0", host_management, "--config-dir", "/srv/rweb" }, linux_env, &d)).run;
+    try testing.expect(custom.random_token);
+    try testing.expectEqualStrings("/srv/rweb", custom.config_dir.?);
+    try testing.expect((try parseEnv(a, &.{ "tailscale", host_management }, mac_env, &d)).run.make_backend_secret);
+    try testing.expectError(error.HostManagementUnsupported, parseEnv(a, &.{ "ssh", host_management }, .{ .os = .windows }, &d));
+    try testing.expectError(error.HostManagementWithObserveOnly, parseEnv(a, &.{ "ssh", "--observe-only", host_management }, linux_env, &d));
+    try testing.expectError(error.HostManagementNeedsVerifiedOwner, parseEnv(a, &.{ "tailscale", host_management, "--allow-forgeable-loopback-identity" }, mac_env, &d));
 }
 
 test "a listener is required, and only one" {

@@ -26,6 +26,8 @@ const protocol = @import("protocol.zig");
 const alert = @import("alert.zig");
 const xfer = @import("xfer.zig");
 const hosts_mod = @import("hosts.zig");
+const host_spec = @import("host_spec.zig");
+const managed_hosts = @import("managed_hosts.zig");
 
 const log = std.log.scoped(.hub);
 const assert = std.debug.assert;
@@ -53,24 +55,76 @@ pub const Config = struct {
     /// Further Rex servers to show sessions from, one folder each (`--rex-host NAME=SPEC`), the way
     /// the macOS Rex app shows a folder per machine. A host that does not answer is retried.
     hosts: []const HostSpec = &.{},
+    /// The private store is owned by the caller and outlives the hub.
+    managed_store: ?*managed_hosts.Store = null,
     /// The local server's folder name; the machine's hostname when null.
     local_host_name: ?[]const u8 = null,
 };
 
 /// One `--rex-host`: a folder's name and how to reach that machine's Rex server.
-pub const HostSpec = struct { name: []const u8, spec: []const u8 };
+pub const HostSpec = struct {
+    name: []const u8,
+    spec: []const u8,
+    /// Set when an @label resolves to a different endpoint string.
+    configured_id: ?managed_hosts.StartupId = null,
+
+    pub fn startupId(hs: HostSpec) managed_hosts.StartupId {
+        return hs.configured_id orelse managed_hosts.startupId(hs.name, hs.spec);
+    }
+};
 
 /// A remote host the hub dials: its folder name, its connector, and its control connection once it
 /// has one. The dial worker publishes `ctl` once. Control handles subsequent reconnects.
 pub const Remote = struct {
     name: []const u8,
+    route: []const u8,
     host: hosts_mod.Host,
     ctl: std.atomic.Value(?*Control) = .init(null),
     /// The control connection's generation this hub has set itself up for (see `seen_generation`).
     seen_gen: u32 = 0,
+    endpoint: []const u8,
+    /// Present when the host still uses its command-line endpoint.
+    startup_id: ?managed_hosts.StartupId,
+    refs: std.atomic.Value(usize) = .init(1),
+    retired: std.atomic.Value(bool) = .init(false),
+    dial: Io.Group = .init,
+    published: Io.Event = .unset,
+
+    fn retain(r: *Remote) void {
+        _ = r.refs.fetchAdd(1, .monotonic);
+    }
+
+    fn release(r: *Remote, gpa: Allocator) void {
+        if (r.refs.fetchSub(1, .acq_rel) != 1) return;
+        if (r.ctl.load(.acquire)) |ctl| ctl.close();
+        r.host.deinit();
+        gpa.free(r.endpoint);
+        gpa.free(r.route);
+        gpa.free(r.name);
+        gpa.destroy(r);
+    }
+};
+
+/// A caller may borrow a control and its connector until it releases the lease.
+pub const HostLease = struct {
+    ctl: *Control,
+    remote: ?*Remote = null,
+    gpa: Allocator,
+
+    fn active(lease: *const HostLease) bool {
+        return if (lease.remote) |r| !r.retired.load(.acquire) else true;
+    }
+
+    pub fn release(lease: *HostLease) void {
+        if (lease.remote) |r| r.release(lease.gpa);
+        lease.* = undefined;
+    }
 };
 
 /// What a queued frame is, so that stale ones are replaced instead of piling up.
+const CloseReason = enum { closed, host_removed, host_changed };
+const CloseFrames = std.EnumArray(CloseReason, ?[]u8);
+
 pub const Kind = enum { live, reply, copy, alert, attention, opened, theme, redraw, mode, rex, tree, closed, exited };
 
 pub const Frame = struct {
@@ -166,7 +220,7 @@ pub const Viewer = struct {
     /// The `closed` frame for `term`, made when the viewer was pointed at it (guarded by `mu`). With
     /// the frame slot every queueing keeps free (see `reserveLocked`), telling a viewer that its
     /// terminal went never needs memory: the page must not go on showing a terminal that is gone.
-    closed_frame: ?[]u8 = null,
+    closed_frames: CloseFrames = .initFill(null),
     /// Frames dropped because the viewer fell behind, for tests and logs.
     overflows: u32 = 0,
     /// Calls that make Rex or the mirror do real work, counted per second: a page cannot turn one
@@ -464,19 +518,20 @@ pub const Viewer = struct {
     }
 
     /// Tell the viewer its terminal went, with the frame made when it was opened. Never allocates.
-    fn queueClosedLocked(v: *Viewer) void {
+    fn queueClosedLocked(v: *Viewer, reason: CloseReason) void {
         assert(lockHeld(&v.mu));
-        const text = v.closed_frame orelse return;
-        v.closed_frame = null;
-        if (v.closed) return v.hub.gpa.free(text);
+        const frame = v.closed_frames.get(reason) orelse return;
+        v.closed_frames.set(reason, null);
+        v.clearClosedFramesLocked();
+        if (v.closed) return v.hub.gpa.free(frame);
         // The kept slot is there (see `reserveLocked`); the screen content queued for a terminal that
         // is gone goes first anyway, so this frame cannot be left out.
         if (v.frames.items.len == v.frames.capacity) v.dropScreenLocked();
         if (v.frames.items.len == v.frames.capacity) {
             log.warn("no room to tell a viewer its terminal closed", .{});
-            return v.hub.gpa.free(text);
+            return v.hub.gpa.free(frame);
         }
-        v.frames.appendAssumeCapacity(.{ .binary = false, .data = text, .kind = .closed });
+        v.frames.appendAssumeCapacity(.{ .binary = false, .data = frame, .kind = .closed });
         v.wake.set(v.hub.io);
     }
 
@@ -537,11 +592,18 @@ pub const Viewer = struct {
         v.live_pool_len += 1;
     }
 
+    fn clearClosedFramesLocked(v: *Viewer) void {
+        assert(lockHeld(&v.mu));
+        for (&v.closed_frames.values) |*slot| {
+            if (slot.*) |frame| v.hub.gpa.free(frame);
+            slot.* = null;
+        }
+    }
+
     fn freeFrames(v: *Viewer) void {
         for (v.live_pool[0..v.live_pool_len]) |b| v.hub.gpa.free(b);
         v.live_pool_len = 0;
-        if (v.closed_frame) |x| v.hub.gpa.free(x);
-        v.closed_frame = null;
+        v.clearClosedFramesLocked();
         for (v.frames.items[v.head..]) |f| f.deinit(v.hub.gpa);
         v.frames.deinit(v.hub.gpa);
         v.frames = .empty;
@@ -554,6 +616,7 @@ pub const Terminal = struct {
     hub: *Hub,
     session_id: []u8,
     block_id: []u8,
+    host: HostLease,
     input: *Input,
     /// Guards `mirror` and `data`, which a restart replaces.
     tmu: Io.Mutex = .init,
@@ -663,8 +726,14 @@ pub const Hub = struct {
     ctl: *Control,
     /// The local server's folder name (see `Config.local_host_name`).
     local_name: []const u8 = "",
-    /// The further hosts, in the order they were configured (see `Config.hosts`).
-    remotes: []Remote = &.{},
+    /// Remote entries are published under remote_mu. Reference holders may outlive removal.
+    /// The lock order is mu, then remote_mu. The admin lock serializes private store writes.
+    remote_mu: Io.Mutex = .init,
+    host_admin_mu: Io.Mutex = .init,
+    remotes: std.ArrayList(*Remote) = .empty,
+    removed_startup: std.ArrayList(managed_hosts.StartupId) = .empty,
+    renamed_startup: std.ArrayList(managed_hosts.StartupRename) = .empty,
+    host_gen: u64 = 0,
     /// The timeout of the calls `Api` calls quick (listings, downloads, terminal info); tests lower it.
     quick_timeout_ms: u32 = rex.api.quick_call_timeout_ms,
     /// One-time tokens for file transfers (see `xfer.zig`).
@@ -708,7 +777,6 @@ pub const Hub = struct {
     status_tree_retry_ms: i64 = no_status_due,
     status_after_ms: i64 = 0,
 
-    initial_dials: Io.Group = .init,
     supervisor: ?Io.Future(void) = null,
     /// Rounds of the supervisor's loop, for tests of how often it wakes.
     supervisor_rounds: std.atomic.Value(u64) = .init(0),
@@ -769,7 +837,7 @@ pub const Hub = struct {
     };
 
     pub fn open(gpa: Allocator, io: Io, ctl: *Control, cfg: Config) !*Hub {
-        if (cfg.hosts.len > @import("host_spec.zig").max_hosts) return error.TooManyHosts;
+        if (cfg.hosts.len > host_spec.max_hosts) return error.TooManyHosts;
         const h = try gpa.create(Hub);
         errdefer gpa.destroy(h);
         h.* = .{ .gpa = gpa, .io = io, .cfg = cfg, .ctl = ctl, .xfers = xfer.Registry.init(gpa, io) };
@@ -778,19 +846,31 @@ pub const Hub = struct {
         ctl.mu.lockUncancelable(io);
         h.seen_generation = ctl.generation;
         ctl.mu.unlock(io);
-        // Validate all hosts before starting any dial. The workers borrow their final slots.
-        const slots = try gpa.alloc(Remote, cfg.hosts.len);
-        errdefer gpa.free(slots);
-        errdefer for (h.remotes) |*r| {
-            if (r.ctl.load(.acquire)) |c| c.close();
-            r.host.deinit();
-        };
-        for (cfg.hosts, slots, 0..) |hs, *r, i| {
-            if (std.ascii.eqlIgnoreCase(hs.name, h.local_name)) return error.DuplicateHost;
-            for (slots[0..i]) |*other| if (std.ascii.eqlIgnoreCase(hs.name, other.name)) return error.DuplicateHost;
-            const spec = try hosts_mod.parse(hs.spec);
-            r.* = .{ .name = hs.name, .host = try hosts_mod.Host.open(gpa, io, hs.name, spec) };
-            h.remotes = slots[0 .. i + 1];
+        // Validate all hosts before starting any dial.
+        errdefer h.freeRemotes();
+        var loaded = std.heap.ArenaAllocator.init(gpa);
+        defer loaded.deinit();
+        const doc = if (cfg.managed_store) |store| store.load(loaded.allocator()) catch |e| switch (e) {
+            error.OutOfMemory, error.Canceled => return e,
+            else => return error.InvalidManagedHostConfiguration,
+        } else managed_hosts.Document.empty;
+        try h.remotes.ensureTotalCapacity(gpa, if (cfg.managed_store != null) host_spec.max_hosts else cfg.hosts.len);
+        try h.removed_startup.appendSlice(gpa, doc.removed_startup);
+        try h.renamed_startup.ensureTotalCapacity(gpa, doc.renamed_startup.len);
+        for (doc.renamed_startup) |entry| {
+            h.renamed_startup.appendAssumeCapacity(.{ .startup_id = entry.startup_id, .name = try gpa.dupe(u8, entry.name) });
+        }
+        for (cfg.hosts) |hs| {
+            const id = hs.startupId();
+            if (doc.startupRemoved(id)) continue;
+            const name = doc.startupName(id) orelse hs.name;
+            if (h.hostNameTaken(name, null) or h.routeTaken(hs.name)) return error.DuplicateHost;
+            h.remotes.appendAssumeCapacity(try h.makeRemote(name, hs.spec, hs.name, id));
+        }
+        if (h.remotes.items.len + doc.hosts.len > host_spec.max_hosts) return error.TooManyHosts;
+        for (doc.hosts) |entry| {
+            if (h.hostNameTaken(entry.name, null)) return error.DuplicateHost;
+            h.remotes.appendAssumeCapacity(try h.makeManagedHost(entry));
         }
         // A failed open (Rex not ready yet: main tries again) frees what it made so far.
         errdefer {
@@ -805,7 +885,7 @@ pub const Hub = struct {
         try h.subscribeAndRefresh();
         h.rex_up = h.anyConnected();
         errdefer h.stopDials();
-        for (h.remotes) |*r| try h.initial_dials.concurrent(io, dialRemote, .{ h, r });
+        for (h.remotes.items) |r| try r.dial.concurrent(io, dialRemote, .{ h, r });
         h.supervisor = try io.concurrent(supervise, .{h});
         return h;
     }
@@ -819,21 +899,107 @@ pub const Hub = struct {
         return a;
     }
 
-    /// An `Api` for one host's Rex, by the host's folder name; null while that host is down.
-    fn hostApi(h: *Hub, host: ?[]const u8) ?HApi {
-        const hname = host orelse h.local_name;
-        var ctl = h.ctl;
-        if (!std.mem.eql(u8, hname, h.local_name)) {
-            var found = false;
-            for (h.remotes) |*r| {
-                if (!std.mem.eql(u8, r.name, hname)) continue;
-                found = true;
-                ctl = r.ctl.load(.acquire) orelse return null;
-            }
-            if (!found) return null;
+    fn makeManagedHost(h: *Hub, entry: managed_hosts.Entry) !*Remote {
+        var route: [1 + managed_hosts.id_len]u8 = undefined;
+        const formatted = try std.fmt.bufPrint(&route, "@{s}", .{entry.id});
+        return h.makeRemote(entry.name, entry.spec, formatted, null);
+    }
+
+    fn makeRemote(h: *Hub, name: []const u8, endpoint: []const u8, route: []const u8, startup_id: ?managed_hosts.StartupId) !*Remote {
+        const r = try h.gpa.create(Remote);
+        errdefer h.gpa.destroy(r);
+        const owned_name = try h.gpa.dupe(u8, name);
+        errdefer h.gpa.free(owned_name);
+        const owned_route = try h.gpa.dupe(u8, route);
+        errdefer h.gpa.free(owned_route);
+        const owned_endpoint = try h.gpa.dupe(u8, endpoint);
+        errdefer h.gpa.free(owned_endpoint);
+        r.* = .{
+            .name = owned_name,
+            .route = owned_route,
+            .endpoint = owned_endpoint,
+            .startup_id = startup_id,
+            .host = try hosts_mod.Host.open(h.gpa, h.io, name, try hosts_mod.parse(endpoint)),
+        };
+        return r;
+    }
+
+    // Called at startup or while host_admin_mu is held.
+    fn hostNameTaken(h: *const Hub, name: []const u8, except: ?*const Remote) bool {
+        if (std.ascii.eqlIgnoreCase(h.local_name, name)) return true;
+        for (h.remotes.items) |r| {
+            if (r != except and std.ascii.eqlIgnoreCase(r.name, name)) return true;
         }
-        if (!ctl.isConnected()) return null;
-        var a = HApi{ .api = Api.init(h.gpa, ctl), .qualified = h.remotes.len != 0 };
+        return false;
+    }
+
+    fn routeTaken(h: *const Hub, route: []const u8) bool {
+        if (std.ascii.eqlIgnoreCase(h.local_name, route)) return true;
+        for (h.remotes.items) |r| if (std.ascii.eqlIgnoreCase(r.route, route)) return true;
+        return false;
+    }
+
+    const RemoteSnapshot = struct {
+        gpa: Allocator,
+        gen: u64,
+        hosts: [host_spec.max_hosts]*Remote = undefined,
+        len: usize = 0,
+
+        fn items(s: *const RemoteSnapshot) []const *Remote {
+            return s.hosts[0..s.len];
+        }
+
+        fn release(s: *const RemoteSnapshot) void {
+            for (s.items()) |r| r.release(s.gpa);
+        }
+    };
+
+    fn remoteSnapshot(h: *Hub) RemoteSnapshot {
+        h.remote_mu.lockUncancelable(h.io);
+        defer h.remote_mu.unlock(h.io);
+        var snap: RemoteSnapshot = .{ .gpa = h.gpa, .gen = h.host_gen };
+        for (h.remotes.items) |r| {
+            r.retain();
+            snap.hosts[snap.len] = r;
+            snap.len += 1;
+        }
+        return snap;
+    }
+
+    fn freeRemotes(h: *Hub) void {
+        for (h.remotes.items) |r| r.release(h.gpa);
+        h.remotes.deinit(h.gpa);
+        h.removed_startup.deinit(h.gpa);
+        for (h.renamed_startup.items) |entry| h.gpa.free(entry.name);
+        h.renamed_startup.deinit(h.gpa);
+    }
+
+    fn qualifiedIds(h: *const Hub) bool {
+        return h.cfg.managed_store != null or h.remotes.items.len != 0;
+    }
+
+    /// Lease the exact host that issued a session or download ticket.
+    pub fn acquireHost(h: *Hub, route: []const u8) ?HostLease {
+        if (std.mem.eql(u8, route, h.local_name)) return .{ .ctl = h.ctl, .gpa = h.gpa };
+        h.remote_mu.lockUncancelable(h.io);
+        defer h.remote_mu.unlock(h.io);
+        for (h.remotes.items) |r| {
+            if (!std.mem.eql(u8, r.route, route)) continue;
+            const ctl = r.ctl.load(.acquire) orelse return null;
+            r.retain();
+            return .{ .ctl = ctl, .remote = r, .gpa = h.gpa };
+        }
+        return null;
+    }
+
+    /// An `Api` for one host's Rex, by its routing identity; null while that host is down.
+    fn hostApi(h: *Hub, host: ?[]const u8) ?HApi {
+        var lease = h.acquireHost(host orelse h.local_name) orelse return null;
+        if (!lease.ctl.isConnected()) {
+            lease.release();
+            return null;
+        }
+        var a = HApi{ .api = Api.init(h.gpa, lease.ctl), .qualified = h.qualifiedIds(), .lease = lease };
         a.api.quick_timeout_ms = h.quick_timeout_ms;
         return a;
     }
@@ -843,35 +1009,31 @@ pub const Hub = struct {
         return h.hostApi(h.hostOfId(id) orelse return null);
     }
 
-    /// Single-host pages keep Rex's original IDs. Multi-host pages must name a configured
-    /// host, so a missing or stale prefix cannot route an operation to the local Rex.
+    /// Read a route prefix even after removal so cleanup can still recognize retired sessions.
+    /// Acquiring a live lease separately verifies that the route is still configured.
     fn hostOfId(h: *Hub, id: []const u8) ?[]const u8 {
-        if (h.remotes.len == 0) return h.local_name;
+        if (!h.qualifiedIds()) return h.local_name;
         const i = std.mem.indexOfScalar(u8, id, ':') orelse return null;
-        const host = id[0..i];
-        if (std.mem.eql(u8, host, h.local_name)) return h.local_name;
-        for (h.remotes) |*r| if (std.mem.eql(u8, r.name, host)) return host;
-        return null;
+        if (i == 0) return null;
+        return id[0..i];
     }
 
     /// Convert a page ID after resolving its host. Leave colons in Rex's own ID alone.
     fn rawSid(h: *Hub, id: []const u8) []const u8 {
-        if (h.remotes.len == 0) return id;
+        if (!h.qualifiedIds()) return id;
         const i = std.mem.indexOfScalar(u8, id, ':') orelse return id;
         return id[i + 1 ..];
     }
 
     /// The control connection an id's host dials, for the streams Rex opens per session.
-    fn ctlForId(h: *Hub, id: []const u8) ?*Control {
+    fn acquireHostForId(h: *Hub, id: []const u8) ?HostLease {
         const hname = h.hostOfId(id) orelse return null;
-        if (std.mem.eql(u8, hname, h.local_name)) return h.ctl;
-        for (h.remotes) |*r| if (std.mem.eql(u8, r.name, hname)) return r.ctl.load(.acquire);
-        return null;
+        return h.acquireHost(hname);
     }
 
     /// An id for the page: the host's folder name in front of Rex's own.
     fn nsId(h: *Hub, a: Allocator, host: []const u8, sid: []const u8) ![]u8 {
-        if (h.remotes.len == 0) return a.dupe(u8, sid);
+        if (!h.qualifiedIds()) return a.dupe(u8, sid);
         return try std.fmt.allocPrint(a, "{s}:{s}", .{ host, sid });
     }
 
@@ -880,9 +1042,11 @@ pub const Hub = struct {
     const HApi = struct {
         api: Api,
         qualified: bool,
+        lease: HostLease,
 
         fn deinit(self: *HApi) void {
             self.api.deinit();
+            self.lease.release();
         }
 
         fn raw(self: *HApi, sid: []const u8) []const u8 {
@@ -993,19 +1157,26 @@ pub const Hub = struct {
         h.mu.lockUncancelable(h.io);
         h.closing = true;
         h.mu.unlock(h.io);
-        h.initial_dials.cancel(h.io);
+        const snap = h.remoteSnapshot();
+        defer snap.release();
+        for (snap.items()) |r| r.dial.cancel(h.io);
+    }
+
+    fn dialManaged(h: *Hub, remote: *Remote) void {
+        remote.published.wait(h.io) catch return;
+        h.dialRemote(remote);
     }
 
     fn dialRemote(h: *Hub, remote: *Remote) void {
         const connector = remote.host.connector() orelse return;
-        while (!h.isClosing()) {
+        while (!h.isClosing() and !remote.retired.load(.acquire)) {
             if (h.openRemote(connector)) |ctl| {
                 remote.ctl.store(ctl, .release);
                 h.wakeSupervisor(); // The control's first connected event announces the host.
                 return;
             } else |e| {
                 if (e == error.Canceled or h.isClosing()) return;
-                log.debug("host {s}: {t}. Retrying in 30 seconds", .{ remote.name, e });
+                log.debug("host {s}: {t}. Retrying in 30 seconds", .{ remote.route, e });
             }
             h.io.sleep(.fromSeconds(30), .awake) catch return;
         }
@@ -1040,11 +1211,7 @@ pub const Hub = struct {
         h.alerts.deinit(h.gpa);
         h.status_panes.deinit(h.gpa);
         h.xfers.deinit();
-        for (h.remotes) |*r| {
-            if (r.ctl.load(.acquire)) |c| c.close();
-            r.host.deinit();
-        }
-        h.gpa.free(h.remotes);
+        h.freeRemotes();
         h.gpa.free(h.local_name);
         h.gpa.destroy(h);
     }
@@ -1120,6 +1287,7 @@ pub const Hub = struct {
             .t = "mode",
             .observe = observe,
             .locked = h.cfg.observe_only,
+            .manage_hosts = h.cfg.managed_store != null and !h.cfg.observe_only,
             .rex_up = h.rex_up,
             .download = h.cfg.transfer.enabled and !h.cfg.observe_only,
             .upload = h.cfg.transfer.enabled and !h.cfg.observe_only and h.cfg.transfer.upload_dir != null,
@@ -1189,6 +1357,268 @@ pub const Hub = struct {
 
     // ---- commands from a browser ----
 
+    const HostAction = enum { add, remove, info, edit };
+    const HostResult = struct {
+        t: []const u8 = "host_result",
+        action: HostAction,
+        host: ?[]const u8 = null,
+        name: ?[]const u8 = null,
+        endpoint: ?[]const u8 = null,
+        @"error": ?[]const u8 = null,
+    };
+
+    fn hostResult(h: *Hub, v: *Viewer, action: HostAction, route: ?[]const u8, message: ?[]const u8) void {
+        h.sendHostResult(v, .{ .action = action, .host = route, .@"error" = message });
+    }
+
+    fn sendHostResult(h: *Hub, v: *Viewer, result: HostResult) void {
+        const text = std.json.Stringify.valueAlloc(h.gpa, result, .{ .emit_null_optional_fields = false }) catch return;
+        v.pushTextOwned(text);
+    }
+
+    fn hostChangeError(e: anyerror) []const u8 {
+        return switch (e) {
+            error.BadRexHost => "Enter a valid host name and endpoint.",
+            error.UnsupportedRexEndpoint => "Use an ssh:// endpoint.",
+            error.DuplicateHost => "That host name is already in use.",
+            error.TooManyHosts => "This bridge has reached its host limit.",
+            error.UnknownRemoteHost => "That remote host is no longer listed.",
+            error.LocalHost => "The local Rex endpoint cannot be changed here.",
+            error.TooManyRenamedStartupHosts => "This bridge has reached its startup host rename limit.",
+            error.TooManyRemovedStartupHosts => "This bridge has reached its startup host removal limit.",
+            else => "The bridge could not save the host change.",
+        };
+    }
+
+    fn addHost(h: *Hub, v: *Viewer, name: []const u8, endpoint: []const u8) void {
+        const store = h.cfg.managed_store orelse return h.hostResult(v, .add, null, "Host management is disabled.");
+        if (h.isObserving(v)) return h.hostResult(v, .add, null, "Exit View only to manage hosts.");
+        h.host_admin_mu.lockUncancelable(h.io);
+        defer h.host_admin_mu.unlock(h.io);
+        const r = h.addManagedHost(store, name, endpoint) catch |e| return h.hostResult(v, .add, null, hostChangeError(e));
+        h.hostResult(v, .add, r.route, null);
+    }
+
+    fn removeHost(h: *Hub, v: *Viewer, route: []const u8) void {
+        const store = h.cfg.managed_store orelse return h.hostResult(v, .remove, route, "Host management is disabled.");
+        if (h.isObserving(v)) return h.hostResult(v, .remove, route, "Exit View only to manage hosts.");
+        h.host_admin_mu.lockUncancelable(h.io);
+        defer h.host_admin_mu.unlock(h.io);
+        h.removeRemoteHost(store, route) catch |e| return h.hostResult(v, .remove, route, hostChangeError(e));
+        h.hostResult(v, .remove, route, null);
+    }
+
+    fn editableRemoteIndex(h: *const Hub, route: []const u8) !usize {
+        if (std.mem.eql(u8, route, h.local_name)) return error.LocalHost;
+        for (h.remotes.items, 0..) |r, i| {
+            if (std.mem.eql(u8, r.route, route)) return i;
+        }
+        return error.UnknownRemoteHost;
+    }
+
+    fn hostInfo(h: *Hub, v: *Viewer, route: []const u8) void {
+        if (h.cfg.managed_store == null) return h.hostResult(v, .info, route, "Host management is disabled.");
+        if (h.isObserving(v)) return h.hostResult(v, .info, route, "Exit View only to manage hosts.");
+        h.host_admin_mu.lockUncancelable(h.io);
+        defer h.host_admin_mu.unlock(h.io);
+        const index = h.editableRemoteIndex(route) catch |e| return h.hostResult(v, .info, route, hostChangeError(e));
+        const r = h.remotes.items[index];
+        h.sendHostResult(v, .{
+            .action = .info,
+            .host = r.route,
+            .name = r.name,
+            .endpoint = if (std.unicode.utf8ValidateSlice(r.endpoint)) r.endpoint else null,
+        });
+    }
+
+    fn editHost(h: *Hub, v: *Viewer, edit: protocol.HostEdit) void {
+        const store = h.cfg.managed_store orelse return h.hostResult(v, .edit, edit.host, "Host management is disabled.");
+        if (h.isObserving(v)) return h.hostResult(v, .edit, edit.host, "Exit View only to manage hosts.");
+        h.host_admin_mu.lockUncancelable(h.io);
+        defer h.host_admin_mu.unlock(h.io);
+        const r = h.editRemoteHost(store, edit) catch |e| return h.hostResult(v, .edit, edit.host, hostChangeError(e));
+        h.hostResult(v, .edit, r.route, null);
+    }
+
+    fn storedHost(r: *const Remote) managed_hosts.Entry {
+        assert(r.startup_id == null);
+        return .{ .id = r.route[1..], .name = r.name, .spec = r.endpoint };
+    }
+
+    /// Persist a candidate registry before publishing it. host_admin_mu protects writers.
+    fn saveManagedHosts(h: *Hub, store: *managed_hosts.Store, extra: ?managed_hosts.Entry, omit: ?*Remote) !void {
+        var entries: [host_spec.max_hosts]managed_hosts.Entry = undefined;
+        var len: usize = 0;
+        var pending = extra;
+        for (h.remotes.items) |r| {
+            if (r == omit) {
+                if (pending) |entry| {
+                    entries[len] = entry;
+                    len += 1;
+                    pending = null;
+                }
+                continue;
+            }
+            if (r.startup_id != null) continue;
+            entries[len] = storedHost(r);
+            len += 1;
+        }
+        if (pending) |entry| {
+            entries[len] = entry;
+            len += 1;
+        }
+        try store.save(entries[0..len], h.removed_startup.items, h.renamed_startup.items);
+    }
+
+    fn addManagedHost(h: *Hub, store: *managed_hosts.Store, name: []const u8, endpoint: []const u8) !*Remote {
+        if (!host_spec.validName(name)) return error.BadRexHost;
+        try managed_hosts.validateSpec(endpoint);
+        if (h.hostNameTaken(name, null)) return error.DuplicateHost;
+        if (h.remotes.items.len >= host_spec.max_hosts) return error.TooManyHosts;
+        const id = try managed_hosts.newId(h.io);
+        const r = try h.makeManagedHost(.{ .id = &id, .name = name, .spec = endpoint });
+        errdefer r.release(h.gpa);
+        // Prepare the worker before replacing the file. It dials only after publication.
+        try r.dial.concurrent(h.io, dialManaged, .{ h, r });
+        errdefer r.dial.cancel(h.io);
+        try h.saveManagedHosts(store, storedHost(r), null);
+        h.mu.lockUncancelable(h.io);
+        h.remote_mu.lockUncancelable(h.io);
+        h.remotes.appendAssumeCapacity(r);
+        h.host_gen +%= 1;
+        h.remote_mu.unlock(h.io);
+        h.tree_dirty = true;
+        h.mu.unlock(h.io);
+        r.published.set(h.io);
+        h.wakeSupervisor();
+        return r;
+    }
+
+    fn editRemoteHost(h: *Hub, store: *managed_hosts.Store, edit: protocol.HostEdit) !*Remote {
+        const index = try h.editableRemoteIndex(edit.host);
+        const r = h.remotes.items[index];
+        if (!host_spec.validName(edit.name)) return error.BadRexHost;
+        if (h.hostNameTaken(edit.name, r)) return error.DuplicateHost;
+        const endpoint = edit.endpoint orelse r.endpoint;
+        if (std.mem.eql(u8, endpoint, r.endpoint)) {
+            if (!std.mem.eql(u8, r.name, edit.name)) try h.renameRemoteHost(store, r, edit.name);
+            return r;
+        }
+
+        try managed_hosts.validateSpec(endpoint);
+        const id = try managed_hosts.newId(h.io);
+        const replacement = try h.makeManagedHost(.{ .id = &id, .name = edit.name, .spec = endpoint });
+        errdefer replacement.release(h.gpa);
+        try replacement.dial.concurrent(h.io, dialManaged, .{ h, replacement });
+        errdefer replacement.dial.cancel(h.io);
+        try h.saveRemoteRemoval(store, r, storedHost(replacement));
+        h.retireRemote(index, replacement);
+        replacement.published.set(h.io);
+        h.wakeSupervisor();
+        return replacement;
+    }
+
+    fn startupRenameIndex(h: *const Hub, id: managed_hosts.StartupId) ?usize {
+        for (h.renamed_startup.items, 0..) |entry, i| {
+            if (std.mem.eql(u8, &entry.startup_id, &id)) return i;
+        }
+        return null;
+    }
+
+    fn renameRemoteHost(h: *Hub, store: *managed_hosts.Store, r: *Remote, name: []const u8) !void {
+        const copy = try h.gpa.dupe(u8, name);
+        errdefer h.gpa.free(copy);
+        if (r.startup_id) |id| {
+            const prior = h.startupRenameIndex(id);
+            const keep_alias = !std.mem.eql(u8, name, r.route);
+            const alias = if (keep_alias) try h.gpa.dupe(u8, name) else null;
+            errdefer if (alias) |value| h.gpa.free(value);
+            if (alias != null) try h.renamed_startup.ensureUnusedCapacity(h.gpa, 1);
+            const old = if (prior) |i| h.renamed_startup.swapRemove(i) else null;
+            errdefer if (old) |entry| h.renamed_startup.appendAssumeCapacity(entry);
+            if (alias) |value| h.renamed_startup.appendAssumeCapacity(.{ .startup_id = id, .name = value });
+            errdefer if (alias != null) {
+                _ = h.renamed_startup.pop();
+            };
+            try h.saveManagedHosts(store, null, null);
+            if (old) |entry| h.gpa.free(entry.name);
+        } else {
+            var entry = storedHost(r);
+            entry.name = name;
+            try h.saveManagedHosts(store, entry, r);
+        }
+
+        h.mu.lockUncancelable(h.io);
+        h.remote_mu.lockUncancelable(h.io);
+        const old_name = r.name;
+        r.name = copy;
+        h.host_gen +%= 1;
+        h.remote_mu.unlock(h.io);
+        h.tree_dirty = true;
+        h.mu.unlock(h.io);
+        h.gpa.free(old_name);
+        h.wakeSupervisor();
+    }
+
+    fn saveRemoteRemoval(h: *Hub, store: *managed_hosts.Store, r: *Remote, replacement: ?managed_hosts.Entry) !void {
+        const id = r.startup_id orelse return h.saveManagedHosts(store, replacement, r);
+        try h.removed_startup.append(h.gpa, id);
+        errdefer _ = h.removed_startup.pop();
+        const alias_index = h.startupRenameIndex(id);
+        const alias = if (alias_index) |i| h.renamed_startup.swapRemove(i) else null;
+        errdefer if (alias) |entry| h.renamed_startup.appendAssumeCapacity(entry);
+        try h.saveManagedHosts(store, replacement, r);
+        if (alias) |entry| h.gpa.free(entry.name);
+    }
+
+    fn removeRemoteHost(h: *Hub, store: *managed_hosts.Store, route: []const u8) !void {
+        const index = try h.editableRemoteIndex(route);
+        try h.saveRemoteRemoval(store, h.remotes.items[index], null);
+        h.retireRemote(index, null);
+    }
+
+    fn retireRemote(h: *Hub, index: usize, replacement: ?*Remote) void {
+        const r = h.remotes.items[index];
+        defer r.release(h.gpa);
+        h.mu.lockUncancelable(h.io);
+        h.remote_mu.lockUncancelable(h.io);
+        r.retired.store(true, .release);
+        if (replacement) |next| {
+            h.remotes.items[index] = next;
+        } else {
+            _ = h.remotes.orderedRemove(index);
+        }
+        h.host_gen +%= 1;
+        h.remote_mu.unlock(h.io);
+        h.tree_dirty = true;
+        var dead: ?*Terminal = null;
+        var detached_n: usize = 0;
+        const reason: CloseReason = if (replacement != null) .host_changed else .host_removed;
+        while (h.terminalOfRemoteLocked(r)) |t| {
+            if (!h.closeTerminalLocked(t, reason, &.{}, &detached_n)) continue;
+            t.link = dead;
+            dead = t;
+        }
+        h.resetAlertsLocked(r.route, true);
+        h.mu.unlock(h.io);
+        h.xfers.revokeHost(r.route);
+        r.dial.cancel(h.io);
+        if (r.ctl.load(.acquire)) |ctl| ctl.stop();
+        r.host.retire();
+        h.destroyList(dead);
+        h.syncRexState();
+        h.wakeSupervisor();
+    }
+
+    fn terminalOfRemoteLocked(h: *Hub, remote: *Remote) ?*Terminal {
+        assert(lockHeld(&h.mu));
+        var it = h.terminals.valueIterator();
+        while (it.next()) |entry| {
+            if (entry.*.host.remote == remote) return entry.*;
+        }
+        return null;
+    }
+
     /// At most this many requests a second from one browser that make Rex or the mirror work
     /// (opening, sizing, redraws, Copy, transfers, terminal actions, management), and this many reads
     /// (info, clipboard, tree): a tab switch (open, fit, two info polls) stays well inside both.
@@ -1205,8 +1635,8 @@ pub const Hub = struct {
     fn classOf(tag: MsgTag) Class {
         return switch (tag) {
             // A peek is two quick Rex reads; the page asks for each card at most every few seconds.
-            .info, .clip, .tree, .peek => .read,
-            .text, .ls, .dl, .ul, .redraw, .more_history, .open, .fit, .term_action, .new_session, .new_terminal, .rename_session, .rename_block, .close_block, .destroy_session, .focus_block, .focus_window, .split, .resize_split, .size_pane, .move_pane, .swap_panes, .move_tab, .float, .layer, .place_layer, .float_new => .work,
+            .info, .clip, .tree, .peek, .host_info => .read,
+            .text, .ls, .dl, .ul, .redraw, .more_history, .open, .fit, .term_action, .new_session, .host_add, .host_remove, .host_edit, .new_terminal, .rename_session, .rename_block, .close_block, .destroy_session, .focus_block, .focus_window, .split, .resize_split, .size_pane, .move_pane, .swap_panes, .move_tab, .float, .layer, .place_layer, .float_new => .work,
             // Typing and pastes are bounded by the connection's message rate and the input limits;
             // `observe` only narrows what the viewer may do.
             .close_view, .in, .key, .paste, .observe, .pane, .ping, .dbg => .free,
@@ -1218,7 +1648,7 @@ pub const Hub = struct {
     fn underMirrorLock(tag: MsgTag) bool {
         return switch (tag) {
             .redraw, .more_history, .text => true,
-            .tree, .open, .close_view, .in, .key, .paste, .fit, .info, .ls, .dl, .ul, .clip, .term_action, .observe, .new_session, .new_terminal, .rename_session, .rename_block, .close_block, .destroy_session, .peek, .focus_block, .focus_window, .split, .resize_split, .size_pane, .move_pane, .swap_panes, .move_tab, .float, .layer, .place_layer, .float_new, .pane, .ping, .dbg => false,
+            .tree, .open, .close_view, .in, .key, .paste, .fit, .info, .ls, .dl, .ul, .clip, .term_action, .observe, .new_session, .host_add, .host_remove, .host_info, .host_edit, .new_terminal, .rename_session, .rename_block, .close_block, .destroy_session, .peek, .focus_block, .focus_window, .split, .resize_split, .size_pane, .move_pane, .swap_panes, .move_tab, .float, .layer, .place_layer, .float_new, .pane, .ping, .dbg => false,
         };
     }
 
@@ -1227,7 +1657,7 @@ pub const Hub = struct {
     fn paneAllows(tag: MsgTag) bool {
         return switch (tag) {
             .open, .close_view, .redraw, .pane, .ping => true,
-            .tree, .in, .key, .paste, .fit, .more_history, .text, .info, .ls, .dl, .ul, .clip, .term_action, .observe, .new_session, .new_terminal, .rename_session, .rename_block, .close_block, .destroy_session, .peek, .focus_block, .focus_window, .split, .resize_split, .size_pane, .move_pane, .swap_panes, .move_tab, .float, .layer, .place_layer, .float_new, .dbg => false,
+            .tree, .in, .key, .paste, .fit, .more_history, .text, .info, .ls, .dl, .ul, .clip, .term_action, .observe, .new_session, .host_add, .host_remove, .host_info, .host_edit, .new_terminal, .rename_session, .rename_block, .close_block, .destroy_session, .peek, .focus_block, .focus_window, .split, .resize_split, .size_pane, .move_pane, .swap_panes, .move_tab, .float, .layer, .place_layer, .float_new, .dbg => false,
         };
     }
 
@@ -1295,6 +1725,10 @@ pub const Hub = struct {
                 v.pane = true;
             },
             .dbg => {},
+            .host_add => |add| h.addHost(v, add.name, add.endpoint),
+            .host_remove => |route| h.removeHost(v, route),
+            .host_info => |route| h.hostInfo(v, route),
+            .host_edit => |edit| h.editHost(v, edit),
             .text => h.sendText(v),
             .info => h.sendInfo(v),
             .peek => |pk| h.sendPeek(v, pk.session, pk.block),
@@ -1391,7 +1825,6 @@ pub const Hub = struct {
                 var api_v = h.hostApiForId(term.session_id) orelse return h.refuse(v, what, "that host is not answering");
                 defer api_v.deinit();
                 const api = &api_v;
-                const dctl = api.api.ctl;
                 var t_info = api.downloadBegin(term.session_id, term.block_id, &ref, path) catch |e| {
                     return h.refuse(v, what, if (api_v.api.last_error) |le| le else errorText(e));
                 };
@@ -1401,14 +1834,24 @@ pub const Hub = struct {
                     return h.refuse(v, what, std.fmt.bufPrint(&buf, "too large: the limit is {d} MB", .{h.cfg.transfer.max_bytes / (1024 * 1024)}) catch "too large");
                 }
                 const name = h.gpa.dupe(u8, t_info.value.name) catch return;
-                const token = h.xfers.add(.{ .token = undefined, .kind = .download, .expires_ms = 0, .ticket = t_info.value.ticket, .name = name, .size = t_info.value.size, .viewer_id = v.id, .socket_path = dctl.opts.socket_path, .connector = dctl.opts.connector }) catch |e| return h.refuse(v, what, transferRefusal(e));
+                const host = h.gpa.dupe(u8, h.hostOfId(term.session_id).?) catch return h.gpa.free(name);
+                const token = blk: {
+                    h.mu.lockUncancelable(h.io);
+                    defer h.mu.unlock(h.io);
+                    if (!api_v.lease.active()) {
+                        h.gpa.free(name);
+                        h.gpa.free(host);
+                        return h.refuse(v, what, "that host was removed");
+                    }
+                    break :blk h.xfers.add(.{ .token = undefined, .kind = .download, .expires_ms = 0, .ticket = t_info.value.ticket, .name = name, .size = t_info.value.size, .viewer_id = v.id, .host = host }) catch |e| return h.refuse(v, what, transferRefusal(e));
+                };
                 const out = std.json.Stringify.valueAlloc(h.gpa, .{ .t = "xfer", .kind = "download", .token = token, .name = t_info.value.name, .size = t_info.value.size }, .{}) catch return;
                 v.pushTextOwned(out);
             },
             .ul => |u| {
                 if (h.cfg.transfer.upload_dir == null) return h.refuse(v, what, "uploads are off on this bridge");
                 if (!h.forTerminal(v, what, term, u.at)) return;
-                if (h.ctlForId(term.session_id) != h.ctl) return h.refuse(v, what, "uploads are available only on the bridge host");
+                if (term.host.ctl != h.ctl) return h.refuse(v, what, "uploads are available only on the bridge host");
                 if (u.size > h.cfg.transfer.max_bytes) {
                     var buf: [96]u8 = undefined;
                     return h.refuse(v, what, std.fmt.bufPrint(&buf, "too large: the limit is {d} MB", .{h.cfg.transfer.max_bytes / (1024 * 1024)}) catch "too large");
@@ -1860,15 +2303,24 @@ pub const Hub = struct {
     /// Caller holds `mu`.
     fn claimLocked(h: *Hub, v: *Viewer, t: *Terminal) Allocator.Error!void {
         assert(lockHeld(&h.mu));
-        const closed = try std.json.Stringify.valueAlloc(h.gpa, .{ .t = "closed", .session = t.session_id, .block = t.block_id, .reason = "closed" }, .{});
+        var frames: CloseFrames = .initFill(null);
+        errdefer for (frames.values) |slot| {
+            if (slot) |frame| h.gpa.free(frame);
+        };
+        for (std.meta.tags(CloseReason)) |reason| {
+            if (reason != .closed and (t.host.remote == null or h.cfg.managed_store == null)) continue;
+            frames.set(reason, try std.json.Stringify.valueAlloc(h.gpa, .{
+                .t = "closed",
+                .session = t.session_id,
+                .block = t.block_id,
+                .reason = @tagName(reason),
+            }, .{}));
+        }
         v.mu.lockUncancelable(h.io);
         defer v.mu.unlock(h.io);
-        v.reserveLocked(0) catch |e| {
-            h.gpa.free(closed);
-            return e;
-        };
-        if (v.closed_frame) |old| h.gpa.free(old);
-        v.closed_frame = closed;
+        try v.reserveLocked(0);
+        v.clearClosedFramesLocked();
+        v.closed_frames = frames;
         t.refs += 2;
         v.term = t;
         v.view_gen +%= 1;
@@ -1898,7 +2350,7 @@ pub const Hub = struct {
             try h.ensureAttached(sid);
             const fresh = try h.newTerminal(sid, bid);
             h.mu.lockUncancelable(h.io);
-            if (h.closing) {
+            if (h.closing or !fresh.host.active()) {
                 h.mu.unlock(h.io);
                 h.destroyTerminal(fresh);
                 return error.Closing;
@@ -1942,6 +2394,8 @@ pub const Hub = struct {
     /// attached. The caller registers the terminal.
     fn newTerminal(h: *Hub, sid: []const u8, bid: []const u8) !*Terminal {
         const gpa = h.gpa;
+        var host = h.acquireHostForId(sid) orelse return error.StreamFailed;
+        errdefer host.release();
 
         const t = try gpa.create(Terminal);
         errdefer gpa.destroy(t);
@@ -1949,16 +2403,16 @@ pub const Hub = struct {
         errdefer gpa.free(sid_c);
         const bid_c = try gpa.dupe(u8, bid);
         errdefer gpa.free(bid_c);
-        t.* = .{ .hub = h, .session_id = sid_c, .block_id = bid_c, .input = undefined, .mirror = undefined, .data = undefined };
+        t.* = .{ .hub = h, .session_id = sid_c, .block_id = bid_c, .host = host, .input = undefined, .mirror = undefined, .data = undefined };
 
-        const live = try h.openStream(sid, bid, null);
+        const live = try h.openStream(&t.host, sid, bid, null);
         errdefer {
             live.data.close();
             live.mirror.deinit();
         }
         t.mirror = live.mirror;
         t.data = live.data;
-        t.input = try Input.open(gpa, h.io, rex.input.Sender.forControl(h.ctlForId(sid) orelse return error.StreamFailed), h.rawSid(sid), bid);
+        t.input = try Input.open(gpa, h.io, rex.input.Sender.forControl(host.ctl), h.rawSid(sid), bid);
         t.mirror.setObserver(t.observer());
         if (t.mirror.endReason()) |why| Terminal.onEnded(t, why);
         return t;
@@ -1970,13 +2424,14 @@ pub const Hub = struct {
     const snapshot_wait_ms = 5000;
 
     /// A new mirror following a new data stream, optionally observed by `obs`.
-    fn openStream(h: *Hub, sid: []const u8, bid: []const u8, obs: ?rex.mirror.Observer) error{ OutOfMemory, Canceled, NoSnapshot, StreamFailed }!Stream {
+    fn openStream(h: *Hub, host: *const HostLease, sid: []const u8, bid: []const u8, obs: ?rex.mirror.Observer) error{ OutOfMemory, Canceled, NoSnapshot, StreamFailed }!Stream {
+        if (!host.active()) return error.StreamFailed;
         const m = try Mirror.initPending(h.gpa, h.io);
         errdefer m.deinit();
         if (obs) |o| m.setObserver(o);
         // Opening the stream can fail in some forty ways (the socket, the upgrade, Rex's ticket): to
         // a page they are one, "the terminal's output could not be reached"; the log keeps which.
-        const d = TerminalStream.openTerminal(h.gpa, h.io, h.ctlForId(sid) orelse return error.StreamFailed, h.rawSid(sid), bid, m.sink()) catch |e| {
+        const d = TerminalStream.openTerminal(h.gpa, h.io, host.ctl, h.rawSid(sid), bid, m.sink()) catch |e| {
             if (e == error.OutOfMemory) return error.OutOfMemory;
             log.info("opening {s}'s output stream: {t}", .{ bid, e });
             return error.StreamFailed;
@@ -1994,13 +2449,12 @@ pub const Hub = struct {
         const have = h.attached.contains(sid);
         h.mu.unlock(h.io);
         if (have) return;
-        {
-            var api_v = h.hostApiForId(sid) orelse return error.StreamFailed;
-            defer api_v.deinit();
-            try api_v.attach(sid);
-        }
+        var api_v = h.hostApiForId(sid) orelse return error.StreamFailed;
+        defer api_v.deinit();
+        try api_v.attach(sid);
         h.mu.lockUncancelable(h.io);
         defer h.mu.unlock(h.io);
+        if (!api_v.lease.active()) return error.StreamFailed;
         if (h.attached.contains(sid)) return;
         const k = try h.gpa.dupe(u8, sid);
         h.attached.put(h.gpa, k, {}) catch |e| {
@@ -2201,6 +2655,7 @@ pub const Hub = struct {
     fn destroyTerminal(h: *Hub, t: *Terminal) void {
         t.data.close();
         t.input.close();
+        t.host.release();
         t.mirror.deinit();
         t.viewers.deinit(h.gpa);
         h.gpa.free(t.session_id);
@@ -2236,7 +2691,7 @@ pub const Hub = struct {
             var api = h.rexApi();
             defer api.deinit();
             api.attachAll() catch |e| {
-                if (h.remotes.len == 0 or e == error.OutOfMemory or e == error.Canceled) return e;
+                if (!h.qualifiedIds() or e == error.OutOfMemory or e == error.Canceled) return e;
                 log.debug("local attach_all: {t}", .{e});
             };
         }
@@ -2351,7 +2806,7 @@ pub const Hub = struct {
 
         const Blk = struct { id: []const u8, label: []const u8, flavor: ?[]const u8, owner: ?[]const u8, window: ?[]const u8, placement: []const u8 };
         const Ses = struct { id: []const u8, host: []const u8, label: []const u8, blocks: []Blk, windows: ?[]const TreeWindow = null };
-        const HostOut = struct { name: []const u8, down: bool };
+        const HostOut = struct { name: []const u8, down: bool, id: ?[]const u8 = null };
         var out: std.ArrayList(Ses) = .empty;
         var live_sessions: std.StringHashMapUnmanaged(void) = .empty;
         var known: Known = .{ .arena = std.heap.ArenaAllocator.init(gpa) };
@@ -2364,10 +2819,21 @@ pub const Hub = struct {
         // keeps its folder (with no sessions) so the page can still name it.
         var hosts_out: std.ArrayList(HostOut) = .empty;
         try hosts_out.append(arena, .{ .name = h.local_name, .down = true });
-        for (h.remotes) |*r| try hosts_out.append(arena, .{ .name = r.name, .down = true });
+        const snapshot = h.remoteSnapshot();
+        defer snapshot.release();
+        {
+            h.remote_mu.lockUncancelable(h.io);
+            defer h.remote_mu.unlock(h.io);
+            for (snapshot.items()) |r| {
+                const name = try arena.dupe(u8, r.name);
+                const id = if (std.mem.eql(u8, r.route, name)) null else r.route;
+                try hosts_out.append(arena, .{ .name = name, .down = true, .id = id });
+            }
+        }
         for (hosts_out.items) |*sv| {
-            var bound = h.hostApi(sv.name) orelse {
-                try known.unread_hosts.put(ka, sv.name, {});
+            const route = sv.id orelse sv.name;
+            var bound = h.hostApi(route) orelse {
+                try known.unread_hosts.put(ka, try ka.dupe(u8, route), {});
                 continue;
             };
             defer bound.deinit();
@@ -2376,7 +2842,7 @@ pub const Hub = struct {
             var sessions = api.sessions() catch |e| switch (e) {
                 error.OutOfMemory, error.Canceled => return e,
                 else => {
-                    try known.unread_hosts.put(ka, sv.name, {});
+                    try known.unread_hosts.put(ka, try ka.dupe(u8, route), {});
                     incomplete_tree = true;
                     continue;
                 },
@@ -2384,7 +2850,7 @@ pub const Hub = struct {
             sv.down = false;
             defer sessions.deinit();
             for (sessions.value) |s| {
-                const sid_copy = try h.nsId(arena, sv.name, s.session_id);
+                const sid_copy = try h.nsId(arena, route, s.session_id);
                 try live_sessions.put(arena, sid_copy, {});
                 var blocks = api.blocks(s.session_id) catch {
                     // A session that just went away, or one that failed to answer: keep its
@@ -2422,7 +2888,7 @@ pub const Hub = struct {
                     error.OutOfMemory => return error.OutOfMemory,
                     else => null,
                 };
-                try out.append(arena, .{ .id = sid_copy, .host = sv.name, .label = try arena.dupe(u8, s.label), .blocks = bl[0..n], .windows = windows });
+                try out.append(arena, .{ .id = sid_copy, .host = route, .label = try arena.dupe(u8, s.label), .blocks = bl[0..n], .windows = windows });
             }
         }
 
@@ -2440,6 +2906,7 @@ pub const Hub = struct {
         shared.?.* = .{ .bytes = text };
         h.mu.lockUncancelable(h.io);
         defer h.mu.unlock(h.io);
+        if (snapshot.gen != h.host_gen) return;
         var pane_count: usize = 0;
         for (out.items) |s| pane_count += s.blocks.len;
         try h.status_panes.ensureTotalCapacity(gpa, @min(alert.max_tracked_terminals, h.status_panes.items.len + pane_count));
@@ -2545,7 +3012,9 @@ pub const Hub = struct {
             // that arrives inside a step that swallows it (a tree read, a restart) is delivered once.
             if (h.isClosing()) return;
             // nextEvent waits on one control. Bound the wait when remote queues also need draining.
-            const idle = for (h.remotes) |*r| {
+            const snapshot = h.remoteSnapshot();
+            defer snapshot.release();
+            const idle = for (snapshot.items()) |r| {
                 if (r.ctl.load(.acquire) != null) break @as(i64, 100);
             } else supervisor_idle_ms;
             const ev = h.ctl.nextEvent(@intCast(std.math.clamp(wait_ms, 0, idle))) catch return;
@@ -2562,13 +3031,14 @@ pub const Hub = struct {
                     h.onEvent(more, null);
                 }
             }
-            for (h.remotes, 0..) |*r, ridx| {
+            for (snapshot.items()) |r| {
+                if (r.retired.load(.acquire)) continue;
                 const c = r.ctl.load(.acquire) orelse continue;
                 var rdrained: u32 = 0;
                 while (rdrained < 64 and !h.isClosing()) : (rdrained += 1) {
                     const more = (c.nextEvent(0) catch return) orelse break;
                     defer more.deinit(h.gpa);
-                    h.onEvent(more, ridx);
+                    h.onEvent(more, r);
                 }
             }
             if (h.isClosing()) return;
@@ -2606,9 +3076,14 @@ pub const Hub = struct {
         return h.closing;
     }
 
-    fn broadcastRexState(h: *Hub, up: bool) void {
+    fn syncRexState(h: *Hub) void {
         h.mu.lockUncancelable(h.io);
         defer h.mu.unlock(h.io);
+        h.publishRexStateLocked(h.anyConnected());
+    }
+
+    fn publishRexStateLocked(h: *Hub, up: bool) void {
+        assert(lockHeld(&h.mu));
         if (up == h.rex_up) return;
         h.rex_up = up;
         const text = if (up) "{\"t\":\"rex\",\"up\":true}" else "{\"t\":\"rex\",\"up\":false}";
@@ -2618,28 +3093,31 @@ pub const Hub = struct {
 
     fn anyConnected(h: *Hub) bool {
         if (h.ctl.isConnected()) return true;
-        for (h.remotes) |*r| if (r.ctl.load(.acquire)) |c| {
+        const snapshot = h.remoteSnapshot();
+        defer snapshot.release();
+        for (snapshot.items()) |r| if (!r.retired.load(.acquire)) if (r.ctl.load(.acquire)) |c| {
             if (c.isConnected()) return true;
         };
         return false;
     }
 
-    fn onEvent(h: *Hub, e: rex.control.Event, ridx: ?usize) void {
-        const host = if (ridx) |i| h.remotes[i].name else h.local_name;
+    fn onEvent(h: *Hub, e: rex.control.Event, remote: ?*Remote) void {
+        if (remote) |r| if (r.retired.load(.acquire)) return;
+        const host = if (remote) |r| r.route else h.local_name;
         switch (e) {
             .disconnected => {
-                h.broadcastRexState(if (h.remotes.len == 0) false else h.anyConnected());
+                h.syncRexState();
                 h.markTreeDirty();
             },
             .connected => |c| {
                 // Generations up to the one `open` used are already set up (its own first connection
                 // included): nothing to announce or re-read. Each host has its own generation.
                 var seen = &h.seen_generation;
-                if (ridx) |i| seen = &h.remotes[i].seen_gen;
+                if (remote) |r| seen = &r.seen_gen;
                 if (c.generation <= seen.*) return;
-                const first_remote = ridx != null and seen.* == 0 and c.generation == 1;
+                const first_remote = remote != null and seen.* == 0 and c.generation == 1;
                 seen.* = c.generation;
-                h.broadcastRexState(true);
+                h.syncRexState();
                 if (!first_remote) {
                     h.resetAlerts(host);
                     if (!c.resumed) h.reattachAfterRestart(host);
@@ -2654,7 +3132,7 @@ pub const Hub = struct {
                 const ty = s.name;
                 if (ty.len == 0) return;
                 if (std.mem.eql(u8, ty, "block_event")) {
-                    h.handleAlert(host, s.parsed.value);
+                    h.handleAlert(host, remote, s.parsed.value);
                     return;
                 }
                 for (tree_events) |name| if (std.mem.eql(u8, ty, name)) {
@@ -2674,6 +3152,11 @@ pub const Hub = struct {
     fn resetAlerts(h: *Hub, host: []const u8) void {
         h.mu.lockUncancelable(h.io);
         defer h.mu.unlock(h.io);
+        h.resetAlertsLocked(host, false);
+    }
+
+    fn resetAlertsLocked(h: *Hub, host: []const u8, removed: bool) void {
+        assert(lockHeld(&h.mu));
         var it = h.alerts.entries.keyIterator();
         while (it.next()) |key| {
             if (!h.belongsTo(key.*, host)) continue;
@@ -2691,15 +3174,22 @@ pub const Hub = struct {
             h.early_exits[i] = h.early_exits[h.early_exit_count];
         }
         h.status_tree_retry_ms = std.Io.Clock.awake.now(h.io).toMilliseconds() + 30_000;
-        for (h.status_panes.items) |*p| {
+        var j = h.status_panes.items.len;
+        while (j > 0) {
+            j -= 1;
+            const p = &h.status_panes.items[j];
             if (!h.belongsTo(p.session(), host)) continue;
+            if (removed) {
+                _ = h.status_panes.swapRemove(j);
+                continue;
+            }
             p.due_ms = 0;
             p.confirmed = false;
             p.status = .{};
             p.exit_code = null;
         }
         h.broadcastAttentionLocked();
-        if (h.remotes.len == 0) {
+        if (!h.qualifiedIds()) {
             for (h.viewers.items) |v| if (!v.pane) v.pushAlert(0, true, "{\"t\":\"alert\",\"kind\":\"reset\"}");
         }
     }
@@ -2854,7 +3344,7 @@ pub const Hub = struct {
 
     /// A Rex block event from one host: its session id names that host's folder, as every id the
     /// page sees does.
-    fn handleAlert(h: *Hub, host: []const u8, root: std.json.Value) void {
+    fn handleAlert(h: *Hub, host: []const u8, remote: ?*Remote, root: std.json.Value) void {
         const ev0 = alert.blockEvent(root) orelse return;
         var ev = ev0;
         const nsid = h.nsId(h.gpa, host, ev0.session) catch return;
@@ -2868,6 +3358,7 @@ pub const Hub = struct {
             if (code != .integer) return;
             h.mu.lockUncancelable(h.io);
             defer h.mu.unlock(h.io);
+            if (remote) |r| if (r.retired.load(.acquire)) return;
             const p = h.statusPaneLocked(ev.session, ev.block) orelse {
                 return h.rememberEarlyExitLocked(ev.session, ev.block, code.integer);
             };
@@ -2886,6 +3377,7 @@ pub const Hub = struct {
             if (pid != .integer or pid.integer <= 0) return;
             h.mu.lockUncancelable(h.io);
             defer h.mu.unlock(h.io);
+            if (remote) |r| if (r.retired.load(.acquire)) return;
             _ = h.takeEarlyExitLocked(ev.session, ev.block);
             const p = h.statusPaneLocked(ev.session, ev.block) orelse return;
             if (p.exit_code != null) {
@@ -2900,6 +3392,7 @@ pub const Hub = struct {
         const now = std.Io.Clock.awake.now(h.io).toMilliseconds();
         h.mu.lockUncancelable(h.io);
         defer h.mu.unlock(h.io);
+        if (remote) |r| if (r.retired.load(.acquire)) return;
         // A change/removal concerns one record. Another record can still be blocked.
         // Reconcile even when the live toast hits its cooldown.
         switch (parsed.value.kind) {
@@ -3002,7 +3495,7 @@ pub const Hub = struct {
         var dead: ?*Terminal = null;
         // One at a time: closing takes a terminal out of `terminals`, which must not change while it
         // is iterated.
-        while (h.goneLocked(known)) |t| if (h.closeTerminalLockedWith(t, detached, detached_n)) {
+        while (h.goneLocked(known)) |t| if (h.closeTerminalLocked(t, .closed, detached, detached_n)) {
             assert(t.link == null); // on no other list
             t.link = dead;
             dead = t;
@@ -3039,13 +3532,8 @@ pub const Hub = struct {
 
     /// Caller holds `mu`. Take `t` out, tell its viewers and detach them. True when no reference is
     /// left and the caller must destroy `t` after releasing `mu`; otherwise the last task holding
-    /// it does. Never allocates: every viewer of `t` is told `closed` (see `Viewer.closed_frame`).
-    fn closeTerminalLocked(h: *Hub, t: *Terminal) bool {
-        var n: usize = 0;
-        return h.closeTerminalLockedWith(t, &.{}, &n);
-    }
-
-    fn closeTerminalLockedWith(h: *Hub, t: *Terminal, detached: []u64, detached_n: *usize) bool {
+    /// it does. Never allocates: every viewer of `t` is told `closed` (see `Viewer.closed_frames`).
+    fn closeTerminalLocked(h: *Hub, t: *Terminal, reason: CloseReason, detached: []u64, detached_n: *usize) bool {
         assert(lockHeld(&h.mu));
         h.unregisterLocked(t);
         // Detach every viewer and empty the list in one step under `vmu`: a subscribe in progress
@@ -3061,7 +3549,7 @@ pub const Hub = struct {
                 detached[detached_n.*] = v.id;
                 detached_n.* += 1;
             }
-            v.queueClosedLocked();
+            v.queueClosedLocked(reason);
             assert(t.refs > 0);
             t.refs -= 1;
         }
@@ -3099,7 +3587,7 @@ pub const Hub = struct {
                 t.link = null;
                 const why: rex.data.End = @fromBackingInt(@intCast(t.ended.load(.acquire) - 1));
                 if (why == .block_closed) {
-                    if (h.closeTerminalLockedWith(t, &detached, &detached_n)) {
+                    if (h.closeTerminalLocked(t, .closed, &detached, &detached_n)) {
                         t.link = dead;
                         dead = t;
                     }
@@ -3145,7 +3633,7 @@ pub const Hub = struct {
         try h.ensureAttached(t.session_id);
         // Taken now, so an end of the new stream that comes while it opens is not lost.
         const code = t.ended.swap(0, .acq_rel);
-        const live = h.openStream(t.session_id, t.block_id, null) catch |e| {
+        const live = h.openStream(&t.host, t.session_id, t.block_id, null) catch |e| {
             // Still to do; unless the new stream already said why it ended.
             _ = t.ended.cmpxchgStrong(0, code, .acq_rel, .acquire);
             return e;
@@ -4510,6 +4998,10 @@ fn oneOfEach(sid: []const u8, bid: []const u8) [@typeInfo(protocol.Msg).@"union"
         .{ .term_action = .{ .action = .clear, .at = at } },
         .{ .observe = true },
         .{ .new_session = .{ .label = "rweb-test-oom" } },
+        .{ .host_add = .{ .name = "example", .endpoint = "ssh://build.example" } },
+        .{ .host_remove = "@00000000000000000000000000000001" },
+        .{ .host_info = "example" },
+        .{ .host_edit = .{ .host = "example", .name = "worker" } },
         .{ .new_terminal = sid },
         .{ .rename_session = .{ .session = sid, .label = "renamed" } },
         .{ .rename_block = .{ .session = sid, .block = bid, .label = "renamed" } },
@@ -4793,7 +5285,7 @@ test "hub: an unavailable secondary never opens a matching primary terminal" {
     const v = try h.addViewer();
     defer h.removeViewer(v);
     try testing.expectError(error.StreamFailed, h.openTerminal(v, sid, pane.block_id));
-    try testing.expect(viewedTerminal(v) == null and h.ctlForId(sid) == null);
+    try testing.expect(viewedTerminal(v) == null and h.acquireHostForId(sid) == null);
     const tree = h.treeJson() orelse return error.NoTree;
     defer a.free(tree);
     try testing.expect(std.mem.indexOf(u8, tree, "rweb-test-primary") != null);
@@ -4830,7 +5322,9 @@ test "hub: two hosts with identical Rex IDs route opens, status, and management 
     defer a.free(rid);
     const v = try h.addViewer();
     defer h.removeViewer(v);
-    try testing.expect(h.ctlForId(lid) == ctl and h.ctlForId(rid) == null);
+    var local_lease = h.acquireHostForId(lid) orelse return error.MissingControl;
+    defer local_lease.release();
+    try testing.expect(local_lease.ctl == ctl and h.acquireHostForId(rid) == null);
     other.releaseHeld();
     const both = struct {
         fn match(data: []const u8, binary: bool) bool {
@@ -4840,9 +5334,11 @@ test "hub: two hosts with identical Rex IDs route opens, status, and management 
     const tree = (try waitFrame(v, both)) orelse return error.NoRemoteTree;
     defer tree.deinit(a);
     try testing.expect(std.mem.indexOf(u8, tree.data, lid) != null and std.mem.indexOf(u8, tree.data, rid) != null);
-    try testing.expect(h.ctlForId("missing:session:1") == null);
-    const rctl = h.ctlForId(rid) orelse return error.MissingControl;
-    try testing.expect(rctl.opts.connector.?.context == h.remotes[0].host.connector().?.context);
+    try testing.expect(h.acquireHostForId("missing:session:1") == null);
+    var remote_lease = h.acquireHostForId(rid) orelse return error.MissingControl;
+    defer remote_lease.release();
+    const rctl = remote_lease.ctl;
+    try testing.expect(rctl.opts.connector.?.context == h.remotes.items[0].host.connector().?.context);
     try h.openTerminal(v, rid, rp.block_id);
     const redraw = (try waitFrame(v, isRedraw)) orelse return error.NoRedraw;
     defer redraw.deinit(a);
@@ -4891,7 +5387,9 @@ test "hub: two hosts with identical Rex IDs route opens, status, and management 
     defer parsed.deinit();
     var entry = h.xfers.take(parsed.value.token, .download) orelse return error.NoTicket;
     defer entry.deinit(a);
-    var stream = try rex.transfer.Stream.openWith(a, io, entry.socket_path, entry.connector, entry.ticket, rex.ws.handshake_timeout_ms);
+    var issuer = h.acquireHost(entry.host) orelse return error.MissingControl;
+    defer issuer.release();
+    var stream = try rex.transfer.Stream.openWith(a, io, issuer.ctl.opts.socket_path, issuer.ctl.opts.connector, entry.ticket, rex.ws.handshake_timeout_ms);
     defer stream.deinit();
     const bytes = (try stream.next()) orelse return error.NoBytes;
     defer a.free(bytes);
@@ -5016,7 +5514,11 @@ test "hub: confirmed pane status is separate from actionable items and terminal 
     try expectPaneIndicator(v, h, pane, .failed, 1);
     try fakePaneEvent(f, pane, "program_status_changed", report);
     try expectPaneIndicator(v, h, pane, .working, null);
-    h.broadcastRexState(false);
+    {
+        h.mu.lockUncancelable(io);
+        defer h.mu.unlock(io);
+        h.publishRexStateLocked(false);
+    }
     try expectAttention(v, "\"items\":[],\"statuses\":[]", true);
     f.mu.lockUncancelable(io);
     f.status_payload = "{\"records\":[{\"state\":\"done\"}]}";
@@ -5361,5 +5863,376 @@ test "hub: C2/C3 pane and floating layer commands reach Rex, resolve layers, and
         const ef = (try waitFrame(vp, isError)).?;
         defer ef.deinit(testing.allocator);
         try testing.expect(std.mem.indexOf(u8, ef.data, "pane socket") != null);
+    }
+}
+
+// Append to src/bridge/hub.zig. The tests share its synthetic Rex harness.
+const TestHostResult = struct {
+    action: []const u8,
+    host: ?[]const u8 = null,
+    name: ?[]const u8 = null,
+    endpoint: ?[]const u8 = null,
+    @"error": ?[]const u8 = null,
+};
+
+fn isHostResult(data: []const u8, binary: bool) bool {
+    return !binary and std.mem.indexOf(u8, data, "\"t\":\"host_result\"") != null;
+}
+
+fn testHostResult(v: *Viewer, action: []const u8, want_error: ?[]const u8) !std.json.Parsed(TestHostResult) {
+    const a = testing.allocator;
+    const frame = (try waitFrame(v, isHostResult)) orelse return error.NoHostResult;
+    defer frame.deinit(a);
+    const result = try std.json.parseFromSlice(TestHostResult, a, frame.data, .{
+        .allocate = .alloc_always,
+        .ignore_unknown_fields = true,
+    });
+    errdefer result.deinit();
+    try testing.expectEqualStrings(action, result.value.action);
+    if (want_error) |message| {
+        try testing.expectEqualStrings(message, result.value.@"error" orelse return error.ExpectedHostError);
+    } else {
+        try testing.expect(result.value.@"error" == null);
+    }
+    return result;
+}
+
+fn testHostStore(tmp: *const testing.TmpDir) !managed_hosts.Store {
+    const a = testing.allocator;
+    const io = testing.io;
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(root);
+    const config = try std.fs.path.join(a, &.{ root, "config" });
+    defer a.free(config);
+    return managed_hosts.Store.open(a, io, config);
+}
+
+test "hub: managed host changes persist and preserve local views and route identity" {
+    if (comptime !managed_hosts.supported) return error.SkipZigTest;
+    const a = testing.allocator;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var store = try testHostStore(&tmp);
+    defer store.close();
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const scratch = arena.allocator();
+
+    const loopback: Io.net.IpAddress = .{ .ip4 = Io.net.Ip4Address.loopback(0) };
+    var listener = try loopback.listen(io, .{});
+    const port = listener.socket.address.getPort();
+    listener.deinit(io);
+    const endpoint = try scratch.print("ssh://127.0.0.1:{d}/rweb-test.sock", .{port});
+    const add: protocol.Msg = .{ .host_add = .{ .name = "remote", .endpoint = endpoint } };
+
+    const hs = try Harness.init(.{ .local_host_name = "primary", .managed_store = &store });
+    defer hs.deinit();
+    const h = hs.hub;
+    const v = try h.addViewer();
+    defer h.removeViewer(v);
+    const local = try h.addViewer();
+    defer h.removeViewer(local);
+    const lid = try h.nsId(scratch, "primary", hs.session_id);
+    try testing.expectEqualStrings(try scratch.print("primary:{s}", .{hs.session_id}), lid);
+    h.handle(local, .{ .open = .{ .session = lid, .block = hs.block_id } });
+    const redraw = (try waitFrame(local, isRedraw)) orelse return error.NoLocalRedraw;
+    redraw.deinit(a);
+    const terminal = viewedTerminal(local) orelse return error.NoLocalView;
+    const generation = local.viewGen();
+
+    h.handle(v, .{ .observe = true });
+    h.handle(v, add);
+    (try testHostResult(v, "add", "Exit View only to manage hosts.")).deinit();
+    try testing.expectEqual(@as(usize, 0), (try store.load(scratch)).hosts.len);
+    h.handle(v, .{ .observe = false });
+
+    h.handle(v, add);
+    const first = try testHostResult(v, "add", null);
+    defer first.deinit();
+    const old_route = first.value.host orelse return error.NoManagedRoute;
+    const initial = (try store.load(scratch)).hosts;
+    try testing.expectEqual(@as(usize, 1), initial.len);
+    try testing.expectEqualStrings("remote", initial[0].name);
+    try testing.expectEqualStrings(endpoint, initial[0].spec);
+    try testing.expectEqualStrings(try scratch.print("@{s}", .{initial[0].id}), old_route);
+
+    h.handle(v, .{ .host_add = .{ .name = "Remote", .endpoint = endpoint } });
+    (try testHostResult(v, "add", "That host name is already in use.")).deinit();
+    h.handle(v, .{ .observe = true });
+    h.handle(v, .{ .host_remove = old_route });
+    (try testHostResult(v, "remove", "Exit View only to manage hosts.")).deinit();
+    h.handle(v, .{ .observe = false });
+    h.handle(v, .{ .host_remove = "primary" });
+    (try testHostResult(v, "remove", "The local Rex endpoint cannot be changed here.")).deinit();
+    const unchanged = (try store.load(scratch)).hosts;
+    try testing.expectEqual(@as(usize, 1), unchanged.len);
+    try testing.expectEqualStrings(initial[0].id, unchanged[0].id);
+
+    h.handle(v, .{ .host_remove = old_route });
+    (try testHostResult(v, "remove", null)).deinit();
+    try testing.expectEqual(@as(usize, 0), (try store.load(scratch)).hosts.len);
+    h.handle(v, add);
+    const second = try testHostResult(v, "add", null);
+    defer second.deinit();
+    const new_route = second.value.host orelse return error.NoManagedRoute;
+    try testing.expect(!std.mem.eql(u8, old_route, new_route));
+    h.handle(v, .{ .host_remove = old_route });
+    (try testHostResult(v, "remove", "That remote host is no longer listed.")).deinit();
+    const replacement = (try store.load(scratch)).hosts;
+    try testing.expectEqual(@as(usize, 1), replacement.len);
+    try testing.expectEqualStrings(try scratch.print("@{s}", .{replacement[0].id}), new_route);
+
+    try testing.expectEqual(generation, local.viewGen());
+    try testing.expect(viewedTerminal(local) == terminal);
+    try testing.expectEqualStrings(lid, try h.nsId(scratch, "primary", hs.session_id));
+    h.handle(local, .{ .in = "hi-there\n" });
+    const echo = (try waitFrame(local, hasHi)) orelse return error.NoLocalEcho;
+    echo.deinit(a);
+}
+
+test "hub: removing a startup remote closes its views and revokes pending downloads" {
+    try testRetiringStartupRemote(false);
+}
+
+test "hub: changing a startup remote endpoint closes its views and revokes pending downloads" {
+    try testRetiringStartupRemote(true);
+}
+
+fn testRetiringStartupRemote(change_endpoint: bool) !void {
+    if (comptime !managed_hosts.supported) return error.SkipZigTest;
+    const a = testing.allocator;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var store = try testHostStore(&tmp);
+    defer store.close();
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const scratch = arena.allocator();
+
+    const remote = try fake.Fake.start(a, io);
+    defer remote.deinit();
+    const rp = try remote.createSession("rweb-test-startup-terminal");
+    try remote.feed(rp.block_id, "synthetic remote screen\r\n");
+    const configured: HostSpec = .{ .name = "remote", .spec = remote.path };
+    const hs = try Harness.init(.{
+        .local_host_name = "primary",
+        .hosts = &.{configured},
+        .managed_store = &store,
+        .transfer = .{ .enabled = true },
+    });
+    defer hs.deinit();
+    const h = hs.hub;
+    const local = try h.addViewer();
+    defer h.removeViewer(local);
+    const v = try h.addViewer();
+    defer h.removeViewer(v);
+    const lid = try h.nsId(scratch, "primary", hs.session_id);
+    h.handle(local, .{ .open = .{ .session = lid, .block = hs.block_id } });
+    const local_redraw = (try waitFrame(local, isRedraw)) orelse return error.NoLocalRedraw;
+    local_redraw.deinit(a);
+    const local_terminal = viewedTerminal(local) orelse return error.NoLocalView;
+    const local_generation = local.viewGen();
+
+    const route = configured.name;
+    if (change_endpoint) {
+        h.handle(local, .{ .host_edit = .{ .host = route, .name = "sidecar" } });
+        (try testHostResult(local, "edit", null)).deinit();
+    }
+    const tree_frame = (try waitFrame(v, struct {
+        fn match(data: []const u8, binary: bool) bool {
+            return isTree(data, binary) and std.mem.indexOf(u8, data, "rweb-test-startup-terminal") != null;
+        }
+    }.match)) orelse return error.NoRemoteTree;
+    defer tree_frame.deinit(a);
+    const rid = try h.nsId(scratch, route, rp.session_id);
+    try testing.expect(std.mem.indexOf(u8, tree_frame.data, rid) != null);
+    var held = h.acquireHost(route) orelse return error.NoRemoteControl;
+    defer held.release();
+    try testing.expect(held.active());
+
+    const target: protocol.Target = .{ .session = rid, .block = rp.block_id };
+    h.handle(v, .{ .open = .{ .session = target.session, .block = target.block } });
+    const redraw = (try waitFrame(v, isRedraw)) orelse return error.NoRemoteRedraw;
+    defer redraw.deinit(a);
+    try testing.expect(std.mem.indexOf(u8, redraw.data, "synthetic remote screen") != null);
+    const remote_generation = v.viewGen();
+
+    const path = try std.fs.path.join(scratch, &.{ remote.files_root.?, "pending.txt" });
+    {
+        const file = try Io.Dir.cwd().createFile(io, path, .{});
+        defer file.close(io);
+        try file.writeStreamingAll(io, "synthetic download");
+    }
+    h.handle(v, .{ .dl = .{ .at = target, .path = path } });
+    const ticket = (try waitFrame(v, struct {
+        fn match(data: []const u8, binary: bool) bool {
+            return !binary and std.mem.indexOf(u8, data, "\"kind\":\"download\"") != null;
+        }
+    }.match)) orelse return error.NoDownload;
+    defer ticket.deinit(a);
+    const parsed = try std.json.parseFromSlice(struct { token: []const u8 }, a, ticket.data, .{ .ignore_unknown_fields = true });
+    defer parsed.deinit();
+
+    if (change_endpoint) {
+        // Use a recently released loopback port so the replacement can dial without a real SSH server.
+        const loopback: Io.net.IpAddress = .{ .ip4 = Io.net.Ip4Address.loopback(0) };
+        var server = try loopback.listen(io, .{});
+        const port = server.socket.address.getPort();
+        server.deinit(io);
+        const endpoint = try scratch.print("ssh://127.0.0.1:{d}/rex-test.sock", .{port});
+        h.handle(local, .{ .host_edit = .{ .host = route, .name = "sidecar", .endpoint = endpoint } });
+        const changed = try testHostResult(local, "edit", null);
+        defer changed.deinit();
+        const new_route = changed.value.host orelse return error.NoManagedRoute;
+        try testing.expect(!std.mem.eql(u8, route, new_route));
+        const persisted = try store.load(scratch);
+        try testing.expectEqual(@as(usize, 1), persisted.hosts.len);
+        try testing.expectEqualStrings(endpoint, persisted.hosts[0].spec);
+        try testing.expectEqualStrings(persisted.hosts[0].id, new_route[1..]);
+        try testing.expect(persisted.startupRemoved(configured.startupId()));
+        try testing.expect(persisted.startupName(configured.startupId()) == null);
+    } else {
+        // Use a different viewer to remove the host, as happens when two tabs share a bridge.
+        h.handle(local, .{ .host_remove = route });
+        (try testHostResult(local, "remove", null)).deinit();
+        const persisted = try store.load(scratch);
+        try testing.expectEqual(@as(usize, 0), persisted.hosts.len);
+        try testing.expect(persisted.startupRemoved(configured.startupId()));
+    }
+    const closed = (try waitFrame(v, isClosed)) orelse return error.NoClosedFrame;
+    defer closed.deinit(a);
+    try testing.expect(std.mem.indexOf(u8, closed.data, rid) != null);
+    const reason = if (change_endpoint) "\"reason\":\"host_changed\"" else "\"reason\":\"host_removed\"";
+    try testing.expect(std.mem.indexOf(u8, closed.data, reason) != null);
+    try testing.expect(viewedTerminal(v) == null);
+    try testing.expect(v.viewGen() != remote_generation);
+    try testing.expect(!held.active());
+    if (h.acquireHost(route)) |acquired| {
+        var stale = acquired;
+        stale.release();
+        return error.RetiredRouteStillAcquirable;
+    }
+    if (h.xfers.take(parsed.value.token, .download)) |found| {
+        var stale = found;
+        stale.deinit(a);
+        return error.RetiredDownloadStillValid;
+    }
+    try testing.expectEqual(local_generation, local.viewGen());
+    try testing.expect(viewedTerminal(local) == local_terminal);
+    // The remote multiplexer still has the same session and pane after the bridge detaches.
+    var direct = try Control.open(a, io, .{ .socket_path = remote.path });
+    defer direct.close();
+    var api = Api.init(a, direct);
+    defer api.deinit();
+    var blocks = try api.blocks(rp.session_id);
+    defer blocks.deinit();
+    try testing.expectEqualStrings(rp.block_id, blocks.value[0].block_id);
+}
+
+test "hub: renaming a startup socket host preserves the route and its active view" {
+    if (comptime !managed_hosts.supported) return error.SkipZigTest;
+    const a = testing.allocator;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const scratch = arena.allocator();
+    const remote = try fake.Fake.start(a, io);
+    defer remote.deinit();
+    const pane = try remote.createSession("rweb-test-rename-socket");
+    try remote.feed(pane.block_id, "remote view before rename\r\n");
+    const configured: HostSpec = .{ .name = "sidecar", .spec = remote.path };
+    const renamed = "sidecar-new";
+    const want_renamed_tree = struct {
+        fn matches(text: []const u8, binary: bool) bool {
+            return isTree(text, binary) and std.mem.indexOf(u8, text, "\"name\":\"sidecar-new\"") != null;
+        }
+    }.matches;
+    {
+        var store = try testHostStore(&tmp);
+        defer store.close();
+        const hs = try Harness.init(.{ .local_host_name = "primary", .hosts = &.{configured}, .managed_store = &store });
+        defer hs.deinit();
+        const h = hs.hub;
+        const terminal_view = try h.addViewer();
+        defer h.removeViewer(terminal_view);
+        const settings_view = try h.addViewer();
+        defer h.removeViewer(settings_view);
+        const active_tree = (try waitFrame(terminal_view, struct {
+            fn matches(text: []const u8, binary: bool) bool {
+                return isTree(text, binary) and std.mem.indexOf(u8, text, "rweb-test-rename-socket") != null;
+            }
+        }.matches)) orelse return error.NoRemoteTree;
+        defer active_tree.deinit(a);
+        try testing.expect(std.mem.indexOf(u8, active_tree.data, remote.path) == null);
+
+        const rid = try h.nsId(scratch, configured.name, pane.session_id);
+        h.handle(terminal_view, .{ .open = .{ .session = rid, .block = pane.block_id } });
+        const redraw = (try waitFrame(terminal_view, isRedraw)) orelse return error.NoRemoteRedraw;
+        defer redraw.deinit(a);
+        try testing.expect(std.mem.indexOf(u8, redraw.data, "remote view before rename") != null);
+        const terminal = viewedTerminal(terminal_view) orelse return error.NoRemoteView;
+        const generation = terminal_view.viewGen();
+        var first_lease = h.acquireHost(configured.name) orelse return error.NoRemoteControl;
+        defer first_lease.release();
+
+        h.handle(settings_view, .{ .observe = true });
+        h.handle(settings_view, .{ .host_info = configured.name });
+        {
+            const refused = try testHostResult(settings_view, "info", "Exit View only to manage hosts.");
+            defer refused.deinit();
+            try testing.expect(refused.value.endpoint == null);
+        }
+        h.handle(settings_view, .{ .observe = false });
+        h.handle(settings_view, .{ .host_info = configured.name });
+        {
+            const info = try testHostResult(settings_view, "info", null);
+            defer info.deinit();
+            try testing.expectEqualStrings(configured.name, info.value.name.?);
+            try testing.expectEqualStrings(remote.path, info.value.endpoint.?);
+        }
+
+        h.handle(settings_view, .{ .host_edit = .{ .host = configured.name, .name = renamed, .endpoint = "/private/different.sock" } });
+        (try testHostResult(settings_view, "edit", "Use an ssh:// endpoint.")).deinit();
+        try testing.expect((try store.load(scratch)).startupName(configured.startupId()) == null);
+        h.handle(settings_view, .{ .host_edit = .{ .host = configured.name, .name = renamed, .endpoint = null } });
+        {
+            const result = try testHostResult(settings_view, "edit", null);
+            defer result.deinit();
+            try testing.expectEqualStrings(configured.name, result.value.host.?);
+        }
+        const tree = (try waitFrame(terminal_view, want_renamed_tree)) orelse return error.NoRenamedHostTree;
+        defer tree.deinit(a);
+        try testing.expect(std.mem.indexOf(u8, tree.data, rid) != null);
+        try testing.expect(std.mem.indexOf(u8, tree.data, remote.path) == null);
+        try testing.expect(viewedTerminal(terminal_view) == terminal);
+        try testing.expectEqual(generation, terminal_view.viewGen());
+        var renamed_lease = h.acquireHost(configured.name) orelse return error.NoRemoteControl;
+        defer renamed_lease.release();
+        try testing.expect(renamed_lease.ctl == first_lease.ctl);
+
+        const doc = try store.load(scratch);
+        try testing.expectEqual(@as(usize, 0), doc.hosts.len);
+        try testing.expect(!doc.startupRemoved(configured.startupId()));
+        try testing.expectEqualStrings(renamed, doc.startupName(configured.startupId()).?);
+    }
+    {
+        var store = try testHostStore(&tmp);
+        defer store.close();
+        const hs = try Harness.init(.{ .local_host_name = "primary", .hosts = &.{configured}, .managed_store = &store });
+        defer hs.deinit();
+        const h = hs.hub;
+        const v = try h.addViewer();
+        defer h.removeViewer(v);
+        const tree = (try waitFrame(v, want_renamed_tree)) orelse return error.NoRenamedHostTree;
+        defer tree.deinit(a);
+        h.handle(v, .{ .host_info = configured.name });
+        const info = try testHostResult(v, "info", null);
+        defer info.deinit();
+        try testing.expectEqualStrings(renamed, info.value.name.?);
+        try testing.expectEqualStrings(remote.path, info.value.endpoint.?);
     }
 }

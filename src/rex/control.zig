@@ -193,9 +193,8 @@ pub const Control = struct {
         return c;
     }
 
-    /// Stop the reader, fail the calls waiting for answers, wait for every call still inside,
-    /// and free everything. Calls made from now on fail with `error.Closed`.
-    pub fn close(c: *Control) void {
+    /// Reject new calls and interrupt the active connection without freeing borrowed control state.
+    pub fn stop(c: *Control) void {
         c.mu.lockUncancelable(c.io);
         c.closing = true;
         // Shut the sockets so a reader blocked in a read, or in a handshake, returns at once
@@ -203,6 +202,11 @@ pub const Control = struct {
         if (c.conn) |cn| cn.stream.shutdown(c.io, .both) catch {};
         if (c.connecting) |st| st.shutdown(c.io, .both) catch {};
         c.mu.unlock(c.io);
+    }
+
+    /// Stop the reader, fail pending calls, and free the control after its users have left.
+    pub fn close(c: *Control) void {
+        c.stop();
         if (c.reader) |*r| r.cancel(c.io);
         c.reader = null;
         c.failPending();
