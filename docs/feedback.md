@@ -12,6 +12,8 @@ week of use). Newest last. Each item gets a number, a date, a status (`open`, `d
 
 ## Details
 
+The observations below describe the builds named in each entry. For the current phone key row and navigation, see [Using the page](user-guide.md#9-using-the-page).
+
 ### 1. Enter first in the key bar
 
 - Today the main row is Esc, Tab, ^C, Ctrl, Alt, Shift, **Enter**, ↑, ↓, ←, →; Enter is seventh.

@@ -1,7 +1,8 @@
 # Packages
 
-Made from each signed release, never built separately: they install the release archives, checked by the
-SHA-256 in the release's signed `SHA256SUMS`.
+These templates install binaries from signed release archives. They do not build the current checkout. For the UI in the [user guide](../docs/user-guide.md), build from source. The signed 0.6.0 archive and its packages do not include later changes.
+
+The archive checksum comes from the release's signed `SHA256SUMS`. Publication records for each channel are below.
 
 | Channel | Template | Published to |
 |---|---|---|

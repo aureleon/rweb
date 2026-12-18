@@ -1,7 +1,6 @@
 # Agent rules
 
-rweb shows Rex terminal sessions in a web browser through a small Zig bridge on Rex's unix
-socket.
+rweb shows Rex terminal sessions through a Zig bridge on Rex's local socket (Linux or macOS) or named pipe (Windows). The [user guide](docs/user-guide.md) describes the UI embedded in the current source. Signed archives contain the UI from their release.
 
 ## Start here; load context lazily
 

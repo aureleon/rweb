@@ -1,6 +1,10 @@
 # Three views and a Rex window's split layout (plan for 0.5.0)
 
-Status: **planned, nothing built** (owner, 2026-12-04: plan it for 0.5.0, and think hard about how it
+For current controls, see [Using the page](user-guide.md#9-using-the-page). On desktop and tablet, drag an existing terminal tab onto a pane edge to join them in a split. Drag along the tab strip to reorder windows instead. The [drop preview](../assets/screenshots/split-preview.png) shows where the pane will go. On a phone, tap a pane directly in the session list; the gutter marks panes that share a split.
+
+## Historical 0.5.0 plan and verification
+
+Initial status: **planned, nothing built** (owner, 2026-12-04: plan it for 0.5.0, and think hard about how it
 appears on a phone; 2026-12-05: widened to three views, below). This document is the plan and its resume checklist, as [windows.md](windows.md)
 was for 0.4.0. Steps are done in order; each has an exit condition that must be observed and recorded
 here before the next starts.

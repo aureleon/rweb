@@ -28,6 +28,17 @@ Contents: [1 What you need](#1-what-you-need) · [2 Install](#2-install) ·
 
 ## 2. Install
 
+**Build the current UI.** From the root of this checkout, use Zig 0.17.1:
+
+```sh
+zig build -Doptimize=ReleaseSafe
+./zig-out/bin/rweb --version
+```
+
+On Windows, the executable is `.\zig-out\bin\rweb.exe`. Use that binary for the connection commands below. If you run rweb as a service, point the service at the same binary.
+
+**Published packages.** The signed 0.6.0 archives contain the UI from that release, not the later changes in section 9. The release signature covers the checksums of those archives, not a local build.
+
 **Homebrew** (macOS on Apple silicon, Linux x86-64), from the tap `lexlapax/rweb`:
 
 ```sh
@@ -86,7 +97,7 @@ Expand-Archive rweb-<version>-windows-x86_64.zip -DestinationPath "$env:LOCALAPP
 ```
 
 `rweb --version` shows the version, the commit it was built from, and the Rex API revisions it speaks.
-To build from source instead: `zig build -Doptimize=ReleaseSafe` with Zig 0.17.1 (see the README).
+Use the commit as well as the version to identify a source build.
 
 ## 3. Choose how to reach it
 
@@ -120,7 +131,8 @@ Two options apply to both commands:
 
 **Starting before Rex or Tailscale.** rweb takes its socket or port first and keeps it. If Tailscale or
 Rex is not up yet (at boot, say), rweb does not exit: it says so once a minute and asks again until they
-answer. Until Rex has answered, a browser that connects gets no reply and waits.
+answer. A browser normally waits until Rex answers. With [host management enabled](#manage-hosts-in-the-browser),
+you can reach Settings while Rex is offline, provided no `--rex-host NAME=@LABEL` entry needs to be resolved.
 
 **What "your own Tailscale login" covers.** Every device signed in to Tailscale as you, and every account
 and program on those devices: Tailscale names the person, not the app or the local user. If you sign in to
@@ -387,7 +399,7 @@ rweb tailscale --rex-host build=ssh://alice@build.example.ts.net --rex-host lab=
 
 Use a unique folder name for each configured host (up to 16 additional hosts). For a saved host that already has an SSH endpoint on the **local Rex server**, use `--rex-host build=@Builder`. This form waits for local Rex. rweb reads `hosts.list` once at startup, selects the first supported SSH endpoint for that label, and leaves the saved host unchanged. It does not import the whole address book, sync a separate Rex home, or try alternate endpoints if the selected one goes offline. Restart the bridge to pick up a changed endpoint. You can also give an absolute, same-user local Rex socket; on Windows use a local named pipe.
 
-Select the machine name at the top of the sidebar to browse its sessions. A check mark identifies the machine whose sessions you are browsing. The picker labels each machine as local, remote, or offline. Browsing a different machine leaves the open terminal and its input target unchanged. Selecting a pane changes the input target.
+Select the machine name at the top of the sidebar to browse its sessions. A check mark identifies the machine whose sessions you are browsing. A monitor identifies local Rex and a server icon identifies a remote host. A green dot means connected and a gray ring means offline. Browsing a different machine leaves the open terminal and its input target unchanged. Selecting a pane changes the input target.
 
 Use **New session** next to the machine name to create a shell on the machine you are browsing. Its name appears in the confirmation dialog. **Search all hosts** and **Needs attention** span all machines. Running `ssh build` inside a local terminal does not move that session to the remote host. Unavailable hosts are distinct from reachable hosts with no sessions. Transfers use the selected host for downloads. Uploads, including pasted images, are available only on the bridge machine.
 
@@ -430,12 +442,13 @@ that still needs to be resolved waits for local Rex at startup.
 - **Three views.** The page picks one from the screen: **phone** (a small touch screen), **tablet** (a
   larger touch screen) or **desktop**. `View` in Settings sets the layout for this device (Auto, Phone,
   Tablet, Desktop); `?view=phone` in the address chooses for one load.
-- **Phone.** Expand a joined group in the session list to choose a pane. Standalone and floating terminals have their own rows.
+- **Phone.** Each session has its own group in the list. Tap a pane to open a full-width terminal. A bracket and split icon connect joined panes; standalone and floating panes have no bracket. Status dots share one column on the right. Fold a session to see its status summary.
   Search by session, window, or terminal name. Tap a matching pane to open that exact terminal.
-  **View only** and **Settings** are at the bottom. Back returns to the list. Tap the header tile for the switcher: each card shows a tab's last lines, and each dot selects a session.
+  **View only** and **Settings** are at the bottom. Back returns to the list. Reloading while in **Sessions** keeps the list open.
+  The overlapping-squares **Tabs** button beside **View only** opens the tab overview. Each card shows a terminal preview and a caption. For windows with multiple panes, the caption shows a split icon followed by the pane names on one line. Single-pane cards show the window title. Each dot selects a session, and the icon beside the session title identifies the host as local or remote.
   The pill at the bottom selects a pane. **+** splits the current pane to the right. Swipe sideways on the terminal to change panes, or on the header to change tabs. Swiping past the last pane creates a split when changes are enabled.
-  Use **Terminal tools** to move, float, dock, minimize, or restore a pane. Selecting a pane also changes Rex's focus unless **View only** is on.
-- **Tablet.** Like the desktop, with the list docked on the left, open at first and collapsible.
+  The terminal subtitle shows the host and session. A pane status dot appears beside **Terminal tools** when the active pane reports a status. Use **Terminal tools** to move, float, dock, minimize, or restore a pane. Selecting a pane also changes Rex's focus unless **View only** is on.
+- **Tablet and desktop.** The navigator shows the host you are browsing. Above the console, the session title and host identify the terminal on screen. Tabs and split panes share the same console frame. On a tablet, the list starts open on the left and can be collapsed.
 - **Split windows and floating panes (tablet and desktop).** A Rex window with several panes is drawn as Rex lays it out
   when every pane can be read at its size (at least 9 px text, at most 8 terminals); otherwise one pane at
   a time, switched with the tabs. The focused pane (accent header) takes typing; click another to focus
@@ -451,12 +464,17 @@ that still needs to be resolved waits for local Rex at startup.
   Rex client switches this page to that pane unless you typed or pasted within the last second (in which case
   the page stays put and shows a notice).
 - **Sessions and terminals.** If no sessions exist, select **Create a session**. If sessions already exist, select **Find a terminal** to search the list. **New session** creates another session. Each session lists its terminals.
-  The list uses the same two-pane icon as the tab strip. Panes that share a tiled window appear together.
+  On desktop and tablet, each terminal has one sidebar row. A bracket with a small two-pane icon links rows that share a split. Standalone rows have no bracket.
+  Select a terminal row to open its pane. Use the **+** on a session row to add a terminal to that session.
+  On desktop, hover over or keyboard-focus a session or pane row to reach its pencil and trash buttons.
+  On phone and tablet, select **Edit** beside **Sessions** to show both buttons beside each visible
+  session and terminal. Expand a folded session to reach its terminals. Select **Done** to return to browsing.
+  The trash buttons ask for confirmation. Closing a session ends the programs in all its panes.
   On a narrow desktop window, use the sidebar button to open the list. Use **All tabs** when the tab strip overflows.
   If a joined window shows only one pane, use the split options in the tab strip to see why.
   Reloading a browser tab restores that tab's terminal, independently of other tabs on the same host.
 - **Drag a tab into a split.** Open Editor. Drag the Build tab onto the right edge of Editor until **Split right** appears. Release to move Build beside Editor. The two tabs now share a two-pane icon and an outline. The highlight shows which pane receives input.
-  The split preview marks the target. The other three edges also accept drops. Drag along the tab strip to reorder whole Rex windows. The marker appears at the destination window's boundary. Press Escape to cancel.
+  The [split preview](../assets/screenshots/split-preview.png) marks the target. The other three edges also accept drops. Drag along the tab strip to reorder whole Rex windows. The marker appears at the destination window's boundary. Press Escape to cancel.
   A drop moves an existing terminal within its session. It does not start a shell. Use the wterm renderer and Auto layout for live splits.
 - **Physical keyboard.** Focus a terminal before typing. Press **F6** to move between the terminal and **Terminal tools**.
   To send F6 to the program itself, use **Terminal tools → Send F6**. Tab and Escape still go to the terminal program when it has focus. In a menu, use the arrow keys to select an action. Ctrl+U and Ctrl+W go to the terminal program when the browser delivers them.
@@ -473,16 +491,19 @@ that still needs to be resolved waits for local Rex at startup.
   coding agent) a drag scrolls inside that program, as a mouse wheel would.
 - **Size.** Rex owns the terminal's size, and every client shares it. On a touch screen the page asks Rex
   to fit the terminal to your screen ("Fit Rex to this screen" in Settings); elsewhere it shrinks the
-  text to fit instead. **+/−** in Settings changes the text size. Use **Wheel speed** in Settings to adjust the mouse-wheel scrollback speed.
+  text to fit instead. **+/−** in Settings changes the text size.
+- **Pane status.** The session list and tab strip use a spinner for **Working**, amber for **Needs input**, red for **Failed**, and green for **Passed** or **Done**. Hover over a pane for its status; screen readers announce it with the pane name. Fold a session to see counts across its panes. **Settings → Workspace → Pane status key** explains the symbols.
+  **Done** means the program reported completion. **Passed** requires a confirmed exit code of zero. A nonzero exit code means **Failed**. If no status or result is known, the pane has no job indicator. A quiet terminal is not proof that a job finished.
+  rweb uses the exit of the program Rex started in the pane, not every command typed into an interactive shell. It cannot recover an exit it missed while disconnected. To keep a build's result visible, run it as its own pane, for example `rex run --keep-open --label Build -- make check`.
 - **Needs attention.** Select **Needs attention** in the sidebar to see programs that report blocked or error status. A process exit changes its pane indicator, not the program-status notification count.
   The filter appears only when a pane needs attention. Each row names the terminal and reason. Selecting it opens the pane without starting to type into it. If the last item clears while the filter is open, select **Show all sessions** to return.
   Folded sessions show a count. The page title counts only blocked and failed programs, not bells or notifications.
   Typing, reading the prompt, or dismissing a notification does not resolve a blocked status. Rex must report that it changed.
-  The bridge reads current program status after startup and reconnect. While status is pending or incomplete, the attention list says so. This check does not replay sounds or notifications.
+  The bridge reads current program status after startup and reconnect. While status is pending or incomplete, the [attention list](../assets/screenshots/attention.png) says so. This check does not replay sounds or notifications.
   Use **Settings → Notifications** for live alert sound and browser notifications.
 - **[Terminal tools](../assets/screenshots/menu.png)** contains copy, paste, reset, fit, and optional file transfer.
-- **Settings.** Open Settings from the sidebar or **Terminal tools**. Under Workspace, select the view and text size. On tablet and desktop, use Layout to select one pane at a time. Select **Follow Rex** to use the Rex theme, or choose a preset such as [Merino Light](../assets/screenshots/desktop-light.png).
-  Use Notifications for alert sounds and browser notifications. Terminal contains input, sizing, focus, and renderer controls.
+- **[Settings](../assets/screenshots/settings.png).** Open Settings from the sidebar or **Terminal tools**. Under Workspace, select the view and text size. On tablet and desktop, use Layout to select one pane at a time. Select **Follow Rex** to use the Rex theme, or choose a preset such as [Merino Light](../assets/screenshots/desktop-light.png).
+  Use Notifications for alert sounds and browser notifications. Terminal contains input, sizing, focus, and renderer controls. **Wheel speed** offers Slow (the default), Normal, and Fast for scrolling through terminal history in either renderer. Programs that handle wheel input use the renderer's normal mouse behavior.
   Under Connection, set **Host alias** to distinguish machines in the workspace header and browser title.
   The alias stays in this browser. It does not change the server address, connection, or permissions.
 - **Pasting.** A paste reaches the program as a paste, with unexpected control characters stripped in both
@@ -530,15 +551,14 @@ limits: [file-transfer.md](file-transfer.md) (in the source repository).
 
 **Knowing when to upgrade.** Once a day, starting 10 minutes after it starts, rweb asks GitHub's API for
 its latest release (one HTTPS request to `api.github.com`, given up after 10 seconds; only the version is
-read; it follows no redirect). When a newer version is out it says so once in its log, puts a dot on the page's ⋯ button with an
-item, "rweb X.Y.Z is available", that opens the release notes, and `rweb doctor` reports it with the
+read; it follows no redirect). When a newer version is out it says so once in its log, puts a dot on **Terminal tools**, and adds an item in Settings, "rweb X.Y.Z is available", that opens the release notes, and `rweb doctor` reports it with the
 upgrade command for how rweb was installed. It never downloads or installs anything. What GitHub learns
 from it: this machine's address, that it runs rweb, and which version. To turn it off, start rweb with
 `--no-update-check`: add it to `ExecStart` or the LaunchAgent's `ProgramArguments`; for the AUR unit,
 `systemctl --user edit --full rweb`; with Homebrew, run rweb from your own service (section 5 or 6)
 instead of `brew services`.
 
-To upgrade, read [CHANGELOG.md](../CHANGELOG.md), then:
+The update check compares release versions, not source revisions. To update a source build, rebuild the checkout as in section 2, then restart the service with the new binary. For a packaged release, read [CHANGELOG.md](../CHANGELOG.md), then:
 
 - **Homebrew:** `brew upgrade rweb && brew services restart rweb`.
 - **AUR:** upgrade `rweb-bin` with your helper (`yay -Syu rweb-bin`), then `systemctl --user restart rweb`.
@@ -552,10 +572,7 @@ To upgrade, read [CHANGELOG.md](../CHANGELOG.md), then:
 sessions; pages behind Tailscale reconnect by themselves, and a page through an SSH tunnel waits for a
 tap on Reconnect. The Serve entry, the secret and the token stay as they are.
 
-**Upgrading to 0.5.0.** Nothing to change: upgrade and restart rweb. A phone now shows the session list
-and terminal laid out as Rex for iOS, a tablet docks the list beside the terminal, and a split window is
-drawn live on tablet and desktop (section 9). Picking a pane or a tab moves Rex's focus there. `View` in
-the ⋯ menu picks the view by hand.
+**Notes for older releases.** No configuration change was needed for 0.5.0. For changes by release, see the [changelog](../CHANGELOG.md).
 
 **Upgrading to 0.4.1.** Nothing to change: upgrade and restart rweb. The phone key bar no longer presses
 a key when you swipe across it, and holding `Shift`, `Ctrl` or `Alt` while tapping another key sends the
@@ -570,7 +587,7 @@ check on Linux: **OverlayFS is no longer accepted** for `<config>`, `--upload-di
 `--tailscale`; if you ran rweb inside a container or overlay root with any of those on OverlayFS, point
 them at a local filesystem (such as ext4, xfs, btrfs, or tmpfs) with `--config-dir` / `--upload-dir`.
 
-**Upgrading to 0.3.1.** Nothing to change. The ⋯ menu's "About rweb" shows the version you run.
+**Upgrading to 0.3.1.** No configuration change was needed.
 
 **Upgrading to 0.3.0.** Nothing to change: the options, files and Serve entry are the same as in 0.2.0.
 New: rweb asks GitHub once a day whether a newer release is out (above); add `--no-update-check` to the
@@ -606,6 +623,8 @@ What 0.1.1 does differently:
   (section 7); after a drop the page waits for a tap on Reconnect; the documented setup is a unix socket
   on the Rex machine, not a port. A `--listen-tcp` port with a token still works and prints a warning.
 - `tailscale` must be in one of the places section 4 lists, or named with `--tailscale`.
+
+**Rollback.** Stop the service and replace its binary with the previous source build or a verified release archive. Restart the same service. Rolling back to the signed 0.6.0 archive also restores that release's UI.
 
 To stop rweb for good, or for a long time, remove what points at it as well as rweb itself, so nothing
 keeps sending your requests to a port or socket nobody serves:
@@ -671,7 +690,7 @@ message means a second thing to fix.
 | --- | --- |
 | A message about a file or folder (the token file, the backend secret, the upload folder, the socket's folder, the `tailscale` program, or a folder above one of them), with a `Fix:` line | Another user could read, change or replace it: it is too open, not yours, a link where rweb follows none, has an access list entry for someone else, or is on a disk rweb does not trust. Do what the `Fix:` line says. The rules are below. |
 | `… is on a network disk` (or a FUSE filesystem, Linux OverlayFS, a disk image, a disk a user mounted, or a non-fixed/non-NTFS/`subst` Windows drive) | rweb keeps its files only on trusted local disks. `rweb tailscale --config-dir /local/path` (or `rweb ssh --config-dir …`) moves them; for an upload folder or socket, name a local path. |
-| `Rex is not running: …` | rweb found no Rex socket, or nothing answers on it. rweb keeps running and asks again; start Rex, or pass `--rex-socket PATH` if the socket is elsewhere. Until Rex answers, the page does not load. |
+| `Rex is not running: …` | rweb found no Rex socket, or nothing answers on it. rweb keeps running and asks again; start Rex, or pass `--rex-socket PATH` if the socket is elsewhere. Local-only and saved-label setups wait for local Rex. Explicit remote addresses do not require local Rex to be up. |
 | The page never loads right after rweb started | The same: rweb holds its socket or port but answers nothing until Rex is up. Check the log. |
 | `the socket … is served by another user` | The Rex socket rweb found does not belong to your user: rweb refuses it. Check `--rex-socket` and `XDG_RUNTIME_DIR`. |
 | `Rex … speaks an API revision this rweb does not` | Rex is newer or older than this rweb supports (`rweb --version` shows the range): update rweb or Rex. |
@@ -689,7 +708,7 @@ message means a second thing to fix.
 | `… exists and is not a socket` | Something else sits at the socket's path; rweb never replaces it. Move it away. |
 | `HOME is not set …` | rweb cannot tell where `<config>` is: set `HOME` or pass `--config-dir PATH`. |
 | `made a random token; it is not shown …` | `--random-token` (or `--listen-tcp` with no access rule) shows its address only in a terminal, never in a log. Use `rweb ssh`. |
-| The page keeps reconnecting while others work | rweb takes at most 32 browser connections at once and answers more with 503 "too many viewers"; close other tabs. |
+| The page keeps reconnecting while others work | rweb accepts up to 64 viewer WebSockets. Each extra visible pane in a live split uses another socket. If the bridge returns 503 "too many viewers", close unused tabs or switch to one pane at a time. |
 | 403 from your phone through Tailscale | The phone is signed in to a different Tailscale account, or is a tagged or shared device; or you opened the page on the Rex machine itself (use another device). The log line `refused: …` says which. |
 | The token form says "Wrong token" | Paste the whole contents of the token file (section 7), with nothing added. |
 | 429, or the form says "Too many attempts" | More than 10 wrong direct token attempts (or 30 wrong cookies) were tried in a minute. Wait a minute (valid existing session cookies keep working during a direct-token lockout). |
@@ -697,9 +716,9 @@ message means a second thing to fix.
 | 404 for everything (macOS, Tailscale) | Serve does not point at the current secret: run the `tailscale serve` line rweb printed again. |
 | The browser cannot connect at all | Tailscale: `tailscale serve status` on the Rex machine. SSH: is the tunnel still open? |
 | Sessions do not appear | rweb cannot reach Rex, or Rex refused its API revision: check the log and `rweb --version`. |
-| Typing does nothing | View only is on (⋯ menu), or rweb runs with `--observe-only`. |
+| Typing does nothing | View only is on (sidebar or Settings), or rweb runs with `--observe-only`. |
 | The page loads but never connects, and the log says `refused: bad Origin` | The page was opened at another address than the one rweb serves: over `http://` behind Tailscale, on another port, or through another name. Open the `https://` address `rweb tailscale` printed (or, for a tunnel, the `http://127.0.0.1:<port>/` one). |
-| A dot on the ⋯ button | A newer rweb is released: the ⋯ menu's "rweb X.Y.Z is available" opens its notes; section 11 says how to upgrade. |
+| A dot on Terminal tools | A newer rweb is released: Settings → "rweb X.Y.Z is available" opens its notes; section 11 says how to upgrade. |
 | `rweb doctor` notes `could not ask GitHub for rweb's latest release` | This machine could not reach `api.github.com` (offline, a proxy, a firewall). A note, not a failure; `--no-update-check` leaves the check out. |
 | `brew install rweb` will not load the formula | Homebrew loads a third-party tap's formulae only once the tap is trusted: `brew trust lexlapax/rweb`, then install again. |
 

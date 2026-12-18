@@ -1,7 +1,8 @@
 # Native Windows support
 
-Status: **shipped in 0.4.0 (2026-12-03)**. Plan, progress ledger, and verification record for running
-`rweb` natively on Windows x64 alongside Rex Server for Windows.
+For the current browser UI on Windows, build this checkout with Zig 0.17.1 (`zig build -Doptimize=ReleaseSafe`). Run `.\zig-out\bin\rweb.exe tailscale` or `.\zig-out\bin\rweb.exe ssh` alongside Rex Server for Windows. Follow the [user guide](user-guide.md) for connection setup, single-user restrictions, and browser controls. The signed 0.6.0 Windows archive does not include later UI changes.
+
+The decisions and checks below record the original Windows port, shipped in 0.4.0 (2026-12-03). They do not verify subsequent source changes.
 
 ## Decisions (2026-12-02)
 

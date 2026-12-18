@@ -4,6 +4,8 @@ Written 2026-11-21; revised the same day after the design research in
 [design-research.md](design-research.md). Background and evidence:
 [rex-web-research.md](rex-web-research.md).
 
+This plan records the original design and later phase decisions. For current behavior, see the [user guide](user-guide.md) and [architecture](architecture.md).
+
 ## Goal
 
 Reach Rex sessions from a web browser, including a phone, over the owner's private tailnet,
