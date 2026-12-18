@@ -1,0 +1,102 @@
+"""Phone terminal chrome and the workspace selector, using synthetic hosts and pane status."""
+import copy
+import json
+import unittest
+
+from playwright.sync_api import expect
+
+import layout_test as fixture
+
+
+class MobileChromeTest(fixture.WorkspaceFixture):
+    def feed(self, **message):
+        self.sockets[0].send(json.dumps(message))
+
+    def hosts(self, view):
+        widths = {'phone': 390, 'tablet': 900, 'desktop': 1360}
+        self.start(view, widths[view], 900)
+        sessions = []
+        for host in ('studio', 'builder'):
+            session = copy.deepcopy(fixture.SESSIONS[0])
+            session.update(id=host + ':s1', host=host)
+            session['windows'][0]['label'] = 'Editor and Watcher tools'
+            sessions.append(session)
+        self.feed(t='tree', hosts=[
+            {'name': 'studio', 'down': False},
+            {'name': 'builder', 'down': False},
+            {'name': 'spare', 'down': True},
+        ], sessions=sessions)
+        expect(self.loc('#browse-host')).to_have_text('studio')
+
+    def test_phone_terminal_subtitle_and_status(self):
+        self.hosts('phone')
+        self.loc('#tree').get_by_role('button', name='Editor', exact=True).tap()
+        expect(self.loc('#term')).to_contain_text('git status')
+        expect(self.loc('#ph-host')).to_have_text('studio')
+        expect(self.loc('#ph-ses')).to_have_text('Workbench')
+        expect(self.loc('.phone-context')).not_to_contain_text('Editor and Watcher tools')
+        expect(self.loc('#dot')).to_be_hidden()
+        phone_status = self.loc('#ph-status')
+        self.feed(t='attention', items=[], statuses=[
+            {'session': 'studio:s1', 'block': 'b3', 'state': 'failed', 'exit_code': 1},
+        ])
+        expect(phone_status).to_be_hidden()
+        self.feed(t='alert', session='studio:s1', block='b1', kind='bell')
+        expect(self.loc('#notice')).to_be_visible()
+        expect(phone_status).to_be_hidden()
+        self.feed(t='attention', items=[], statuses=[
+            {'session': 'studio:s1', 'block': 'b1', 'state': 'working'},
+        ])
+        expect(phone_status.locator('.sdot.working')).to_be_visible()
+        expect(phone_status).to_have_accessible_name('Working')
+        if self.page.locator('#notice').is_visible():
+            expect(self.loc('#notice')).to_be_hidden(timeout=8000)
+        self.shot('phone-pane-status-header')
+        self.feed(t='rex', up=False)
+        expect(phone_status).to_be_hidden()
+        expect(self.loc('#banner')).to_contain_text('Rex is not reachable')
+
+    def check_selector(self, view):
+        self.hosts(view)
+        if view != 'phone':
+            expect(self.loc('#dot')).to_be_visible()
+            expect(self.loc('#ph-status')).to_be_hidden()
+        trigger = self.loc('#host-picker')
+        expect(trigger.locator('svg')).to_have_attribute('aria-label', 'Local Rex')
+        self.assertTrue(self.loc('#browse-host').evaluate('(label) => label.scrollWidth <= label.clientWidth'))
+        if view != 'desktop':
+            self.assertGreaterEqual(trigger.bounding_box()['height'], 44)
+        trigger.click()
+        menu = self.loc('#pop')
+        choices = menu.get_by_role('menuitemradio')
+        expect(choices).to_have_count(3)
+        expect(menu.locator('.host-choice-name')).to_have_text(['studio', 'builder', 'spare'])
+        expect(choices.nth(0).get_by_role('img', name='Local Rex')).to_be_visible()
+        expect(choices.nth(1).get_by_role('img', name='Remote host')).to_be_visible()
+        expect(choices.nth(2).get_by_role('img', name='Offline')).to_be_visible()
+        expect(choices.nth(0)).to_have_attribute('aria-checked', 'true')
+        self.assertLess(menu.bounding_box()['width'], 230)
+        if view != 'desktop':
+            self.assertGreaterEqual(choices.nth(0).bounding_box()['height'], 44)
+        expect(self.loc('#notice')).to_be_hidden(timeout=8000)
+        self.shot(f'{view}-workspace-picker')
+        choices.nth(1).click()
+        expect(menu).to_be_hidden()
+        expect(trigger).to_have_accessible_name('Switch host: builder')
+        expect(trigger.locator('svg')).to_have_attribute('aria-label', 'Remote host')
+        expect(self.loc('#new-session')).to_have_accessible_name('New session on builder')
+        trigger.click()
+        expect(choices.nth(1)).to_have_attribute('aria-checked', 'true')
+
+    def test_phone_workspace_selector(self):
+        self.check_selector('phone')
+
+    def test_tablet_workspace_selector(self):
+        self.check_selector('tablet')
+
+    def test_desktop_workspace_selector(self):
+        self.check_selector('desktop')
+
+
+if __name__ == '__main__':
+    unittest.main()
