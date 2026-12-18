@@ -26,7 +26,7 @@ owner's machines, tailnet, accounts or private repositories goes here (AGENTS.md
 
 ## Handoff
 
-This workspace review checkpoint covers “Remove the pane status key from Settings”.
+This workspace review checkpoint covers “Keep the phone Host alias field visible”.
 
 **2026-12-16.** The README links to [rterm](https://github.com/lexlapax/rterm), an independent
 Android project. This documentation change on `wt/rterm-sibling` changes no protocol or runtime.

@@ -746,6 +746,7 @@ dialog::backdrop { background: var(--scrim); }
   .host-manager-actions { --rail-action-size: 44px; }
 }
 :root[data-view="phone"] :is(#settings-dialog, #hosts-dialog) { width: 100%; max-width: none; max-height: 85%; margin: auto 0 0; padding-bottom: env(safe-area-inset-bottom); border-radius: 18px 18px 0 0; }
+:root[data-view="phone"] #settings-dialog { max-height: calc(var(--vh) * .85); bottom: var(--viewport-bottom, 0px); }
 dialog h2 { margin: 0 0 6px; font-size: 16px; font-weight: 600; }
 dialog p { margin: 0 0 12px; }
 dialog label { display: block; margin-bottom: 4px; font-size: 12px; color: var(--dim); }

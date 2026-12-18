@@ -253,6 +253,33 @@ class FocusTest(unittest.TestCase):
                 expect(dialog).to_be_hidden()
                 expect(new_session).to_be_focused()
 
+    def test_phone_host_alias_stays_above_soft_keyboard(self):
+        self.start('phone', 390, 844)
+        self.loc('#list-settings').tap()
+        dialog = self.loc('#settings-dialog')
+        alias = dialog.get_by_label('Host alias')
+        alias.tap()
+        expect(alias).to_be_focused()
+        # Simulate Safari shrinking and panning the visual viewport without
+        # changing the layout viewport when the keyboard opens.
+        self.page.evaluate('''() => {
+            const vv = window.visualViewport;
+            Object.defineProperties(vv, {height: {get: () => 460}, offsetTop: {get: () => 35}});
+            vv.dispatchEvent(new Event('resize'));
+        }''')
+        viewport = self.page.evaluate('() => ({top: visualViewport.offsetTop, bottom: visualViewport.offsetTop + visualViewport.height})')
+        sheet = dialog.bounding_box()
+        field = alias.bounding_box()
+        self.assertGreaterEqual(sheet['y'], viewport['top'] - 1)
+        self.assertLessEqual(sheet['y'] + sheet['height'], viewport['bottom'] + 1)
+        self.assertGreaterEqual(field['y'], dialog.locator('header').bounding_box()['height'] + sheet['y'] - 1)
+        self.assertLessEqual(field['y'] + field['height'], viewport['bottom'] + 1)
+        expect(alias).to_be_focused()
+        alias.fill('Build host')
+        dialog.get_by_role('button', name='Done').tap()
+        expect(dialog).to_be_hidden()
+        self.assertEqual(self.page.evaluate("localStorage.getItem('rweb.hostAlias')"), '"Build host"')
+
     def test_phone_first_session_moves_focus_off_list(self):
         self.start('phone', 390, 844)
         self.sockets[0].send(json.dumps({'t': 'tree', 'sessions': []}))
