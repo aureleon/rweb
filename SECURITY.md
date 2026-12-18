@@ -20,7 +20,7 @@ Only the latest minor release line (`0.6.x`) receives security fixes.
 ## Scope and Threat Model
 
 `rweb` bridges an authenticated web browser to a local Rex server with the full privileges of the
-local user running Rex. Its security boundaries are:
+local user running Rex. Optional host folders grant the same browser access to the explicitly selected remote Rex accounts. Treat the bridge token or eligible Tailscale identity as access to all configured hosts, not just the machine serving the page. Its security boundaries are:
 
 - **Transport & access control:** listens only on a private `0600` unix socket (Linux/macOS) or
   exclusively bound loopback TCP (`127.0.0.1` and `[::1]`), never on a network interface.

@@ -25,6 +25,7 @@ const peek = @import("peek.zig");
 const protocol = @import("protocol.zig");
 const alert = @import("alert.zig");
 const xfer = @import("xfer.zig");
+const hosts_mod = @import("hosts.zig");
 
 const log = std.log.scoped(.hub);
 const assert = std.debug.assert;
@@ -49,6 +50,24 @@ pub const Config = struct {
     /// This rweb's version (`build.zig.zon`), for the page's About item. The mode frame carries it only
     /// to a page that has passed every access check; null leaves it out (tests that do not set it).
     version: ?[]const u8 = null,
+    /// Further Rex servers to show sessions from, one folder each (`--rex-host NAME=SPEC`), the way
+    /// the macOS Rex app shows a folder per machine. A host that does not answer is retried.
+    hosts: []const HostSpec = &.{},
+    /// The local server's folder name; the machine's hostname when null.
+    local_host_name: ?[]const u8 = null,
+};
+
+/// One `--rex-host`: a folder's name and how to reach that machine's Rex server.
+pub const HostSpec = struct { name: []const u8, spec: []const u8 };
+
+/// A remote host the hub dials: its folder name, its connector, and its control connection once it
+/// has one. The dial worker publishes `ctl` once. Control handles subsequent reconnects.
+pub const Remote = struct {
+    name: []const u8,
+    host: hosts_mod.Host,
+    ctl: std.atomic.Value(?*Control) = .init(null),
+    /// The control connection's generation this hub has set itself up for (see `seen_generation`).
+    seen_gen: u32 = 0,
 };
 
 /// What a queued frame is, so that stale ones are replaced instead of piling up.
@@ -642,6 +661,10 @@ pub const Hub = struct {
     io: Io,
     cfg: Config,
     ctl: *Control,
+    /// The local server's folder name (see `Config.local_host_name`).
+    local_name: []const u8 = "",
+    /// The further hosts, in the order they were configured (see `Config.hosts`).
+    remotes: []Remote = &.{},
     /// The timeout of the calls `Api` calls quick (listings, downloads, terminal info); tests lower it.
     quick_timeout_ms: u32 = rex.api.quick_call_timeout_ms,
     /// One-time tokens for file transfers (see `xfer.zig`).
@@ -685,6 +708,7 @@ pub const Hub = struct {
     status_tree_retry_ms: i64 = no_status_due,
     status_after_ms: i64 = 0,
 
+    initial_dials: Io.Group = .init,
     supervisor: ?Io.Future(void) = null,
     /// Rounds of the supervisor's loop, for tests of how often it wakes.
     supervisor_rounds: std.atomic.Value(u64) = .init(0),
@@ -741,15 +765,33 @@ pub const Hub = struct {
     const Known = struct {
         arena: std.heap.ArenaAllocator,
         keys: std.StringHashMapUnmanaged(void) = .empty,
+        unread_hosts: std.StringHashMapUnmanaged(void) = .empty,
     };
 
     pub fn open(gpa: Allocator, io: Io, ctl: *Control, cfg: Config) !*Hub {
+        if (cfg.hosts.len > @import("host_spec.zig").max_hosts) return error.TooManyHosts;
         const h = try gpa.create(Hub);
         errdefer gpa.destroy(h);
         h.* = .{ .gpa = gpa, .io = io, .cfg = cfg, .ctl = ctl, .xfers = xfer.Registry.init(gpa, io) };
+        h.local_name = if (cfg.local_host_name) |n| try gpa.dupe(u8, n) else try hosts_mod.localName(gpa);
+        errdefer gpa.free(h.local_name);
         ctl.mu.lockUncancelable(io);
         h.seen_generation = ctl.generation;
         ctl.mu.unlock(io);
+        // Validate all hosts before starting any dial. The workers borrow their final slots.
+        const slots = try gpa.alloc(Remote, cfg.hosts.len);
+        errdefer gpa.free(slots);
+        errdefer for (h.remotes) |*r| {
+            if (r.ctl.load(.acquire)) |c| c.close();
+            r.host.deinit();
+        };
+        for (cfg.hosts, slots, 0..) |hs, *r, i| {
+            if (std.ascii.eqlIgnoreCase(hs.name, h.local_name)) return error.DuplicateHost;
+            for (slots[0..i]) |*other| if (std.ascii.eqlIgnoreCase(hs.name, other.name)) return error.DuplicateHost;
+            const spec = try hosts_mod.parse(hs.spec);
+            r.* = .{ .name = hs.name, .host = try hosts_mod.Host.open(gpa, io, hs.name, spec) };
+            h.remotes = slots[0 .. i + 1];
+        }
         // A failed open (Rex not ready yet: main tries again) frees what it made so far.
         errdefer {
             var ai = h.attached.keyIterator();
@@ -761,6 +803,9 @@ pub const Hub = struct {
             h.xfers.deinit();
         }
         try h.subscribeAndRefresh();
+        h.rex_up = h.anyConnected();
+        errdefer h.stopDials();
+        for (h.remotes) |*r| try h.initial_dials.concurrent(io, dialRemote, .{ h, r });
         h.supervisor = try io.concurrent(supervise, .{h});
         return h;
     }
@@ -774,10 +819,209 @@ pub const Hub = struct {
         return a;
     }
 
-    pub fn close(h: *Hub) void {
+    /// An `Api` for one host's Rex, by the host's folder name; null while that host is down.
+    fn hostApi(h: *Hub, host: ?[]const u8) ?HApi {
+        const hname = host orelse h.local_name;
+        var ctl = h.ctl;
+        if (!std.mem.eql(u8, hname, h.local_name)) {
+            var found = false;
+            for (h.remotes) |*r| {
+                if (!std.mem.eql(u8, r.name, hname)) continue;
+                found = true;
+                ctl = r.ctl.load(.acquire) orelse return null;
+            }
+            if (!found) return null;
+        }
+        if (!ctl.isConnected()) return null;
+        var a = HApi{ .api = Api.init(h.gpa, ctl), .qualified = h.remotes.len != 0 };
+        a.api.quick_timeout_ms = h.quick_timeout_ms;
+        return a;
+    }
+
+    /// An `Api` for the host an id belongs to (its `host:` prefix), or null when unknown or down.
+    fn hostApiForId(h: *Hub, id: []const u8) ?HApi {
+        return h.hostApi(h.hostOfId(id) orelse return null);
+    }
+
+    /// Single-host pages keep Rex's original IDs. Multi-host pages must name a configured
+    /// host, so a missing or stale prefix cannot route an operation to the local Rex.
+    fn hostOfId(h: *Hub, id: []const u8) ?[]const u8 {
+        if (h.remotes.len == 0) return h.local_name;
+        const i = std.mem.indexOfScalar(u8, id, ':') orelse return null;
+        const host = id[0..i];
+        if (std.mem.eql(u8, host, h.local_name)) return h.local_name;
+        for (h.remotes) |*r| if (std.mem.eql(u8, r.name, host)) return host;
+        return null;
+    }
+
+    /// Convert a page ID after resolving its host. Leave colons in Rex's own ID alone.
+    fn rawSid(h: *Hub, id: []const u8) []const u8 {
+        if (h.remotes.len == 0) return id;
+        const i = std.mem.indexOfScalar(u8, id, ':') orelse return id;
+        return id[i + 1 ..];
+    }
+
+    /// The control connection an id's host dials, for the streams Rex opens per session.
+    fn ctlForId(h: *Hub, id: []const u8) ?*Control {
+        const hname = h.hostOfId(id) orelse return null;
+        if (std.mem.eql(u8, hname, h.local_name)) return h.ctl;
+        for (h.remotes) |*r| if (std.mem.eql(u8, r.name, hname)) return r.ctl.load(.acquire);
+        return null;
+    }
+
+    /// An id for the page: the host's folder name in front of Rex's own.
+    fn nsId(h: *Hub, a: Allocator, host: []const u8, sid: []const u8) ![]u8 {
+        if (h.remotes.len == 0) return a.dupe(u8, sid);
+        return try std.fmt.allocPrint(a, "{s}:{s}", .{ host, sid });
+    }
+
+    /// An `Api` bound to one host: the page's session ids carry a `host:` prefix, Rex's do not, so
+    /// every session id going out through this is stripped back to the raw one. The caller deinits it.
+    const HApi = struct {
+        api: Api,
+        qualified: bool,
+
+        fn deinit(self: *HApi) void {
+            self.api.deinit();
+        }
+
+        fn raw(self: *HApi, sid: []const u8) []const u8 {
+            if (!self.qualified) return sid;
+            const i = std.mem.indexOfScalar(u8, sid, ':') orelse return sid;
+            return sid[i + 1 ..];
+        }
+
+        fn sessions(self: *HApi) rex.api.Error!rex.api.Owned([]rex.api.Session) {
+            return self.api.sessions();
+        }
+        fn createSession(self: *HApi, label: ?[]const u8) rex.api.Error!rex.api.Owned(rex.api.Created) {
+            return self.api.createSession(label);
+        }
+        fn renameSession(self: *HApi, sid: []const u8, label: []const u8) rex.api.Error!void {
+            return self.api.renameSession(self.raw(sid), label);
+        }
+        fn destroySession(self: *HApi, sid: []const u8) rex.api.Error!void {
+            return self.api.destroySession(self.raw(sid));
+        }
+        fn attachAll(self: *HApi) rex.api.Error!void {
+            return self.api.attachAll();
+        }
+        fn attach(self: *HApi, sid: []const u8) rex.api.Error!void {
+            return self.api.attach(self.raw(sid));
+        }
+        fn blocks(self: *HApi, sid: []const u8) rex.api.Error!rex.api.Owned([]rex.api.Block) {
+            return self.api.blocks(self.raw(sid));
+        }
+        fn view(self: *HApi, sid: []const u8) rex.api.Error!rex.api.Owned(rex.view.SessionView) {
+            return self.api.view(self.raw(sid));
+        }
+        fn newTerminal(self: *HApi, sid: []const u8, focus: bool) rex.api.Error!rex.api.Owned(rex.api.NewTerminal) {
+            return self.api.newTerminal(self.raw(sid), focus);
+        }
+        fn closeBlock(self: *HApi, sid: []const u8, bid: []const u8) rex.api.Error!void {
+            return self.api.closeBlock(self.raw(sid), bid);
+        }
+        fn renameBlock(self: *HApi, sid: []const u8, bid: []const u8, label: []const u8) rex.api.Error!void {
+            return self.api.renameBlock(self.raw(sid), bid, label);
+        }
+        fn focusBlock(self: *HApi, sid: []const u8, bid: []const u8) rex.api.Error!void {
+            return self.api.focusBlock(self.raw(sid), bid);
+        }
+        fn focusWindow(self: *HApi, sid: []const u8, wid: []const u8) rex.api.Error!void {
+            return self.api.focusWindow(self.raw(sid), wid);
+        }
+        fn newSplit(self: *HApi, sid: []const u8, anchor: []const u8, below: bool) rex.api.Error!void {
+            return self.api.newSplit(self.raw(sid), anchor, below);
+        }
+        fn resizePane(self: *HApi, sid: []const u8, before: []const u8, after: []const u8, vertical: bool, ratio: f64) rex.api.Error!void {
+            return self.api.resizePane(self.raw(sid), before, after, vertical, ratio);
+        }
+        fn moveBlock(self: *HApi, sid: []const u8, bid: []const u8, anchor: []const u8, vertical: bool, before: bool) rex.api.Error!void {
+            return self.api.moveBlock(self.raw(sid), bid, anchor, vertical, before);
+        }
+        fn swapBlocks(self: *HApi, sid: []const u8, bid: []const u8, other: []const u8) rex.api.Error!void {
+            return self.api.swapBlocks(self.raw(sid), bid, other);
+        }
+        fn moveWindow(self: *HApi, sid: []const u8, wid: []const u8, before_wid: ?[]const u8) rex.api.Error!void {
+            return self.api.moveWindow(self.raw(sid), wid, before_wid);
+        }
+        fn floatBlock(self: *HApi, sid: []const u8, bid: []const u8, bounds: [4]f64) rex.api.Error!void {
+            return self.api.floatBlock(self.raw(sid), bid, bounds);
+        }
+        fn raiseLayer(self: *HApi, sid: []const u8, lid: []const u8) rex.api.Error!void {
+            return self.api.raiseLayer(self.raw(sid), lid);
+        }
+        fn setLayerState(self: *HApi, sid: []const u8, lid: []const u8, minimized: bool, focus: bool) rex.api.Error!void {
+            return self.api.setLayerState(self.raw(sid), lid, minimized, focus);
+        }
+        fn resizeLayer(self: *HApi, sid: []const u8, lid: []const u8, bounds: [4]f64) rex.api.Error!void {
+            return self.api.resizeLayer(self.raw(sid), lid, bounds);
+        }
+        fn newLayer(self: *HApi, sid: []const u8, wid: ?[]const u8, bounds: [4]f64, focus: bool) rex.api.Error!void {
+            return self.api.newLayer(self.raw(sid), wid, bounds, focus);
+        }
+        fn resize(self: *HApi, sid: []const u8, bid: []const u8, cols: u16, rows: u16) rex.api.Error!void {
+            return self.api.resize(self.raw(sid), bid, cols, rows);
+        }
+        fn textTail(self: *HApi, sid: []const u8, bid: []const u8, tail: u32) rex.api.Error!rex.api.Owned([]const u8) {
+            return self.api.textTail(self.raw(sid), bid, tail);
+        }
+        fn downloadBegin(self: *HApi, sid: []const u8, bid: []const u8, ref: []const u8, path: []const u8) rex.api.Error!rex.api.Owned(Api.DownloadTicket) {
+            return self.api.downloadBegin(self.raw(sid), bid, ref, path);
+        }
+        fn listDir(self: *HApi, sid: []const u8, bid: []const u8, path: []const u8) rex.api.Error!rex.api.Owned(Api.Dir) {
+            return self.api.listDir(self.raw(sid), bid, path);
+        }
+        fn termAction(self: *HApi, sid: []const u8, bid: []const u8, action: []const u8) rex.api.Error!void {
+            return self.api.termAction(self.raw(sid), bid, action);
+        }
+        fn clipboard(self: *HApi, sid: []const u8, bid: []const u8) rex.api.Error!?rex.api.Owned([]const u8) {
+            return self.api.clipboard(self.raw(sid), bid);
+        }
+        fn programStatus(self: *HApi, sid: []const u8, bid: []const u8, timeout_ms: u32) rex.api.Error!rex.api.Owned(rex.api.Payload.ProgramStatus) {
+            return self.api.programStatus(self.raw(sid), bid, timeout_ms);
+        }
+        fn termInfo(self: *HApi, sid: []const u8, bid: []const u8) rex.api.Error!rex.api.Owned(Api.TermInfo) {
+            return self.api.termInfo(self.raw(sid), bid);
+        }
+        fn own(self: *HApi, sid: []const u8, bid: []const u8, mode: rex.api.OwnMode) rex.api.Error!rex.api.Owned(rex.api.BlockOwner) {
+            return self.api.own(self.raw(sid), bid, mode);
+        }
+    };
+
+    fn stopDials(h: *Hub) void {
         h.mu.lockUncancelable(h.io);
         h.closing = true;
         h.mu.unlock(h.io);
+        h.initial_dials.cancel(h.io);
+    }
+
+    fn dialRemote(h: *Hub, remote: *Remote) void {
+        const connector = remote.host.connector() orelse return;
+        while (!h.isClosing()) {
+            if (h.openRemote(connector)) |ctl| {
+                remote.ctl.store(ctl, .release);
+                h.wakeSupervisor(); // The control's first connected event announces the host.
+                return;
+            } else |e| {
+                if (e == error.Canceled or h.isClosing()) return;
+                log.debug("host {s}: {t}. Retrying in 30 seconds", .{ remote.name, e });
+            }
+            h.io.sleep(.fromSeconds(30), .awake) catch return;
+        }
+    }
+
+    fn openRemote(h: *Hub, connector: rex.ws.Connector) !*Control {
+        const ctl = try Control.open(h.gpa, h.io, .{ .connector = connector });
+        errdefer ctl.close();
+        var api = Api.init(h.gpa, ctl);
+        defer api.deinit();
+        try api.attachAll();
+        return ctl;
+    }
+
+    pub fn close(h: *Hub) void {
+        h.stopDials();
         if (h.supervisor) |*s| s.cancel(h.io);
         // Viewers are the connections' to close; terminals are ours.
         var it = h.terminals.iterator();
@@ -796,6 +1040,12 @@ pub const Hub = struct {
         h.alerts.deinit(h.gpa);
         h.status_panes.deinit(h.gpa);
         h.xfers.deinit();
+        for (h.remotes) |*r| {
+            if (r.ctl.load(.acquire)) |c| c.close();
+            r.host.deinit();
+        }
+        h.gpa.free(h.remotes);
+        h.gpa.free(h.local_name);
         h.gpa.destroy(h);
     }
 
@@ -1052,8 +1302,9 @@ pub const Hub = struct {
             .clip => {
                 const term = h.pin(v) orelse return h.refuse(v, "clip", "no terminal open");
                 defer h.unpin(term);
-                var api = h.rexApi();
-                defer api.deinit();
+                var api_v = h.hostApiForId(term.session_id) orelse return h.refuse(v, "clip", "that host is not answering");
+                defer api_v.deinit();
+                const api = &api_v;
                 const got = api.clipboard(term.session_id, term.block_id);
                 var res = (got catch |e| return h.fail(v, "clip", e)) orelse return v.pushText("{\"t\":\"clip\",\"text\":null}");
                 defer res.deinit();
@@ -1065,8 +1316,9 @@ pub const Hub = struct {
                 const term = h.pin(v) orelse return h.refuse(v, "term_action", "no terminal open");
                 defer h.unpin(term);
                 if (!h.forTerminal(v, "term_action", term, act.at)) return;
-                var api = h.rexApi();
-                defer api.deinit();
+                var api_v = h.hostApiForId(term.session_id) orelse return h.refuse(v, "term_action", "that host is not answering");
+                defer api_v.deinit();
+                const api = &api_v;
                 api.termAction(term.session_id, term.block_id, @tagName(act.action)) catch |e| h.fail(v, "term_action", e);
             },
             .tree => h.sendTree(v),
@@ -1119,8 +1371,9 @@ pub const Hub = struct {
             .ls => |l| {
                 if (!h.forTerminal(v, what, term, l.at)) return;
                 const path = l.path;
-                var api = h.rexApi();
-                defer api.deinit();
+                var api_v = h.hostApiForId(term.session_id) orelse return h.refuse(v, what, "that host is not answering");
+                defer api_v.deinit();
+                const api = &api_v;
                 var d = api.listDir(term.session_id, term.block_id, path) catch |e| return h.fail(v, what, e);
                 defer d.deinit();
                 const Out = struct { n: []const u8, d: bool };
@@ -1135,10 +1388,12 @@ pub const Hub = struct {
                 if (!h.xfers.hasCapacity(v.id)) return h.refuse(v, what, "too many transfers waiting");
                 const path = d.path;
                 const ref = rex.transfer.newRef(h.io, "download:");
-                var api = h.rexApi();
-                defer api.deinit();
+                var api_v = h.hostApiForId(term.session_id) orelse return h.refuse(v, what, "that host is not answering");
+                defer api_v.deinit();
+                const api = &api_v;
+                const dctl = api.api.ctl;
                 var t_info = api.downloadBegin(term.session_id, term.block_id, &ref, path) catch |e| {
-                    return h.refuse(v, what, if (api.last_error) |le| le else errorText(e));
+                    return h.refuse(v, what, if (api_v.api.last_error) |le| le else errorText(e));
                 };
                 defer t_info.deinit();
                 if (t_info.value.size > h.cfg.transfer.max_bytes) {
@@ -1146,13 +1401,14 @@ pub const Hub = struct {
                     return h.refuse(v, what, std.fmt.bufPrint(&buf, "too large: the limit is {d} MB", .{h.cfg.transfer.max_bytes / (1024 * 1024)}) catch "too large");
                 }
                 const name = h.gpa.dupe(u8, t_info.value.name) catch return;
-                const token = h.xfers.add(.{ .token = undefined, .kind = .download, .expires_ms = 0, .ticket = t_info.value.ticket, .name = name, .size = t_info.value.size, .viewer_id = v.id }) catch |e| return h.refuse(v, what, transferRefusal(e));
+                const token = h.xfers.add(.{ .token = undefined, .kind = .download, .expires_ms = 0, .ticket = t_info.value.ticket, .name = name, .size = t_info.value.size, .viewer_id = v.id, .socket_path = dctl.opts.socket_path, .connector = dctl.opts.connector }) catch |e| return h.refuse(v, what, transferRefusal(e));
                 const out = std.json.Stringify.valueAlloc(h.gpa, .{ .t = "xfer", .kind = "download", .token = token, .name = t_info.value.name, .size = t_info.value.size }, .{}) catch return;
                 v.pushTextOwned(out);
             },
             .ul => |u| {
                 if (h.cfg.transfer.upload_dir == null) return h.refuse(v, what, "uploads are off on this bridge");
                 if (!h.forTerminal(v, what, term, u.at)) return;
+                if (h.ctlForId(term.session_id) != h.ctl) return h.refuse(v, what, "uploads are available only on the bridge host");
                 if (u.size > h.cfg.transfer.max_bytes) {
                     var buf: [96]u8 = undefined;
                     return h.refuse(v, what, std.fmt.bufPrint(&buf, "too large: the limit is {d} MB", .{h.cfg.transfer.max_bytes / (1024 * 1024)}) catch "too large");
@@ -1188,8 +1444,9 @@ pub const Hub = struct {
     fn sendInfo(h: *Hub, v: *Viewer) void {
         const term = h.pin(v) orelse return;
         defer h.unpin(term);
-        var api = h.rexApi();
-        defer api.deinit();
+        var api_v = h.hostApiForId(term.session_id) orelse return h.refuse(v, "info", "that host is not answering");
+        defer api_v.deinit();
+        const api = &api_v;
         var res = api.termInfo(term.session_id, term.block_id) catch |e| return h.fail(v, "info", e);
         defer res.deinit();
         const i = res.value;
@@ -1199,10 +1456,14 @@ pub const Hub = struct {
 
     /// A thumbnail's text: the last lines of a terminal, any terminal the viewer could open.
     fn sendPeek(h: *Hub, v: *Viewer, sid: []const u8, bid: []const u8) void {
-        var api = h.rexApi();
-        defer api.deinit();
+        var api_v = h.hostApiForId(sid) orelse {
+            const text = std.json.Stringify.valueAlloc(h.gpa, .{ .t = "error", .@"for" = "peek", .session = sid, .block = bid, .msg = "that host is not answering" }, .{}) catch return;
+            return v.pushTextOwned(text);
+        };
+        defer api_v.deinit();
+        const api = &api_v;
         var res = api.textTail(sid, bid, peek_tail_bytes) catch |e| {
-            const text = std.json.Stringify.valueAlloc(h.gpa, .{ .t = "error", .@"for" = "peek", .session = sid, .block = bid, .msg = api.last_error orelse errorText(e) }, .{}) catch return;
+            const text = std.json.Stringify.valueAlloc(h.gpa, .{ .t = "error", .@"for" = "peek", .session = sid, .block = bid, .msg = api_v.api.last_error orelse errorText(e) }, .{}) catch return;
             return v.pushTextOwned(text);
         };
         defer res.deinit();
@@ -1341,8 +1602,9 @@ pub const Hub = struct {
             .fit => |f| {
                 if (!h.forTerminal(v, "fit", term, f.at)) return;
                 // Only on request: take the block, then ask for the size.
-                var api = h.rexApi();
-                defer api.deinit();
+                var api_v = h.hostApiForId(term.session_id) orelse return h.refuse(v, "fit", "that host is not answering");
+                defer api_v.deinit();
+                const api = &api_v;
                 var own = api.own(term.session_id, term.block_id, .take) catch |e| return h.fail(v, "fit", e);
                 own.deinit();
                 api.resize(term.session_id, term.block_id, f.cols, f.rows) catch |e| h.fail(v, "fit", e);
@@ -1374,17 +1636,52 @@ pub const Hub = struct {
 
     fn manage(h: *Hub, v: *Viewer, msg: protocol.Msg) void {
         if (h.isObserving(v)) return h.refuse(v, "manage", "read-only");
+        // The host this call is for: `new_session` names one, every other call follows its session's
+        // id prefix (the page's ids carry `host:`).
+        const sid0: ?[]const u8 = switch (msg) {
+            .new_terminal => |sid| sid,
+            .destroy_session => |sid| sid,
+            .rename_session => |r| r.session,
+            .rename_block => |r| r.session,
+            .close_block => |r| r.session,
+            .focus_block => |r| r.session,
+            .focus_window => |r| r.session,
+            .split => |r| r.session,
+            .resize_split => |r| r.session,
+            .size_pane => |r| r.session,
+            .move_pane => |r| r.session,
+            .swap_panes => |r| r.session,
+            .move_tab => |r| r.session,
+            .float => |r| r.session,
+            .layer => |r| r.session,
+            .place_layer => |r| r.session,
+            .float_new => |r| r.session,
+            else => null,
+        };
+        const host: []const u8 = switch (msg) {
+            .new_session => |nso| (nso orelse protocol.NewSession{}).host orelse h.local_name,
+            else => h.hostOfId(sid0 orelse h.local_name) orelse {
+                h.refuse(v, "manage", "no such host");
+                return;
+            },
+        };
+        var api_v = h.hostApi(host) orelse {
+            h.refuse(v, "manage", "that host is not answering");
+            return;
+        };
+        defer api_v.deinit();
         const ok = blk: {
-            var api_v = h.rexApi();
-            defer api_v.deinit();
             const api = &api_v;
             const result: rex.api.Error!void = switch (msg) {
-                .new_session => |label| r: {
-                    var made = api.createSession(label) catch |e| break :r e;
+                .new_session => |nso| r: {
+                    const ns = nso orelse protocol.NewSession{};
+                    var made = api.createSession(ns.label) catch |e| break :r e;
                     defer made.deinit();
+                    const nsid = h.nsId(h.gpa, ns.host orelse h.local_name, made.value.session_id) catch |e| break :r e;
+                    defer h.gpa.free(nsid);
                     const reply = std.json.Stringify.valueAlloc(h.gpa, .{
                         .t = "session_created",
-                        .session = made.value.session_id,
+                        .session = nsid,
                         .block = made.value.block_id,
                     }, .{}) catch |e| break :r e;
                     v.pushTextOwned(reply);
@@ -1493,7 +1790,7 @@ pub const Hub = struct {
                 else => unreachable,
             };
             result catch |e| {
-                h.refuse(v, "manage", api.last_error orelse errorText(e));
+                h.refuse(v, "manage", api_v.api.last_error orelse errorText(e));
                 break :blk false;
             };
             break :blk true;
@@ -1661,7 +1958,7 @@ pub const Hub = struct {
         }
         t.mirror = live.mirror;
         t.data = live.data;
-        t.input = try Input.open(gpa, h.io, rex.input.Sender.forControl(h.ctl), sid, bid);
+        t.input = try Input.open(gpa, h.io, rex.input.Sender.forControl(h.ctlForId(sid) orelse return error.StreamFailed), h.rawSid(sid), bid);
         t.mirror.setObserver(t.observer());
         if (t.mirror.endReason()) |why| Terminal.onEnded(t, why);
         return t;
@@ -1679,7 +1976,7 @@ pub const Hub = struct {
         if (obs) |o| m.setObserver(o);
         // Opening the stream can fail in some forty ways (the socket, the upgrade, Rex's ticket): to
         // a page they are one, "the terminal's output could not be reached"; the log keeps which.
-        const d = TerminalStream.openTerminal(h.gpa, h.io, h.ctl, sid, bid, m.sink()) catch |e| {
+        const d = TerminalStream.openTerminal(h.gpa, h.io, h.ctlForId(sid) orelse return error.StreamFailed, h.rawSid(sid), bid, m.sink()) catch |e| {
             if (e == error.OutOfMemory) return error.OutOfMemory;
             log.info("opening {s}'s output stream: {t}", .{ bid, e });
             return error.StreamFailed;
@@ -1698,9 +1995,9 @@ pub const Hub = struct {
         h.mu.unlock(h.io);
         if (have) return;
         {
-            var api = h.rexApi();
-            defer api.deinit();
-            try api.attach(sid);
+            var api_v = h.hostApiForId(sid) orelse return error.StreamFailed;
+            defer api_v.deinit();
+            try api_v.attach(sid);
         }
         h.mu.lockUncancelable(h.io);
         defer h.mu.unlock(h.io);
@@ -1938,7 +2235,10 @@ pub const Hub = struct {
         {
             var api = h.rexApi();
             defer api.deinit();
-            try api.attachAll();
+            api.attachAll() catch |e| {
+                if (h.remotes.len == 0 or e == error.OutOfMemory or e == error.Canceled) return e;
+                log.debug("local attach_all: {t}", .{e});
+            };
         }
         try h.refreshTree();
     }
@@ -2050,7 +2350,8 @@ pub const Hub = struct {
         const arena = arena_state.allocator();
 
         const Blk = struct { id: []const u8, label: []const u8, flavor: ?[]const u8, owner: ?[]const u8, window: ?[]const u8, placement: []const u8 };
-        const Ses = struct { id: []const u8, label: []const u8, blocks: []Blk, windows: ?[]const TreeWindow = null };
+        const Ses = struct { id: []const u8, host: []const u8, label: []const u8, blocks: []Blk, windows: ?[]const TreeWindow = null };
+        const HostOut = struct { name: []const u8, down: bool };
         var out: std.ArrayList(Ses) = .empty;
         var live_sessions: std.StringHashMapUnmanaged(void) = .empty;
         var known: Known = .{ .arena = std.heap.ArenaAllocator.init(gpa) };
@@ -2059,19 +2360,37 @@ pub const Hub = struct {
         defer if (!keep_known) known.arena.deinit();
         const ka = known.arena.allocator();
 
-        {
-            var api = h.rexApi();
-            defer api.deinit();
-            var sessions = try api.sessions();
+        // The hosts, in order: the local server first, then the configured ones. A host that is down
+        // keeps its folder (with no sessions) so the page can still name it.
+        var hosts_out: std.ArrayList(HostOut) = .empty;
+        try hosts_out.append(arena, .{ .name = h.local_name, .down = true });
+        for (h.remotes) |*r| try hosts_out.append(arena, .{ .name = r.name, .down = true });
+        for (hosts_out.items) |*sv| {
+            var bound = h.hostApi(sv.name) orelse {
+                try known.unread_hosts.put(ka, sv.name, {});
+                continue;
+            };
+            defer bound.deinit();
+            // Session IDs in Rex replies are raw, even when they start with a host name.
+            const api = &bound.api;
+            var sessions = api.sessions() catch |e| switch (e) {
+                error.OutOfMemory, error.Canceled => return e,
+                else => {
+                    try known.unread_hosts.put(ka, sv.name, {});
+                    incomplete_tree = true;
+                    continue;
+                },
+            };
+            sv.down = false;
             defer sessions.deinit();
             for (sessions.value) |s| {
-                const sid_copy = try arena.dupe(u8, s.session_id);
+                const sid_copy = try h.nsId(arena, sv.name, s.session_id);
                 try live_sessions.put(arena, sid_copy, {});
                 var blocks = api.blocks(s.session_id) catch {
                     // A session that just went away, or one that failed to answer: keep its
                     // terminals until a tree says which blocks it has.
                     incomplete_tree = true;
-                    try known.keys.put(ka, try ka.print("{s}|*", .{s.session_id}), {});
+                    try known.keys.put(ka, try ka.print("{s}|*", .{sid_copy}), {});
                     continue;
                 };
                 defer blocks.deinit();
@@ -2091,7 +2410,7 @@ pub const Hub = struct {
                         .window = if (b.window_id) |w| try arena.dupe(u8, w) else null,
                         .placement = try arena.dupe(u8, b.placement),
                     };
-                    try known.keys.put(ka, try ka.print("{s}|{s}", .{ s.session_id, b.block_id }), {});
+                    try known.keys.put(ka, try ka.print("{s}|{s}", .{ sid_copy, b.block_id }), {});
                 }
                 // The windows' layouts. A server that does not answer leaves them out, and the page
                 // falls back to the flat list of blocks above.
@@ -2103,7 +2422,7 @@ pub const Hub = struct {
                     error.OutOfMemory => return error.OutOfMemory,
                     else => null,
                 };
-                try out.append(arena, .{ .id = sid_copy, .label = try arena.dupe(u8, s.label), .blocks = bl[0..n], .windows = windows });
+                try out.append(arena, .{ .id = sid_copy, .host = sv.name, .label = try arena.dupe(u8, s.label), .blocks = bl[0..n], .windows = windows });
             }
         }
 
@@ -2111,6 +2430,7 @@ pub const Hub = struct {
             .t = "tree",
             .observe_only = h.cfg.observe_only,
             .sessions = out.items,
+            .hosts = hosts_out.items,
         }, .{});
         var shared: ?*SharedText = gpa.create(SharedText) catch |e| {
             gpa.free(text);
@@ -2140,6 +2460,7 @@ pub const Hub = struct {
             var stale: std.ArrayList([]const u8) = .empty;
             var ai = h.attached.keyIterator();
             while (ai.next()) |k| {
+                if (known.unread_hosts.contains(h.hostOfId(k.*) orelse continue)) continue;
                 if (!live_sessions.contains(k.*)) stale.append(arena, k.*) catch break;
             }
             for (stale.items) |sid| {
@@ -2223,18 +2544,31 @@ pub const Hub = struct {
             // Checked before every wait: `close` sets it before cancelling this task, and a cancel
             // that arrives inside a step that swallows it (a tree read, a restart) is delivered once.
             if (h.isClosing()) return;
-            const ev = h.ctl.nextEvent(@intCast(std.math.clamp(wait_ms, 0, supervisor_idle_ms))) catch return;
+            // nextEvent waits on one control. Bound the wait when remote queues also need draining.
+            const idle = for (h.remotes) |*r| {
+                if (r.ctl.load(.acquire) != null) break @as(i64, 100);
+            } else supervisor_idle_ms;
+            const ev = h.ctl.nextEvent(@intCast(std.math.clamp(wait_ms, 0, idle))) catch return;
             _ = h.supervisor_rounds.fetchAdd(1, .monotonic);
             if (ev) |first| {
                 defer first.deinit(h.gpa);
-                h.onEvent(first);
+                h.onEvent(first, null);
                 // Drain a small batch of already-queued events before refreshing the tree so a
                 // burst of Rex events coalesces into one refresh.
                 var drained: u32 = 1;
                 while (drained < 64 and !h.isClosing()) : (drained += 1) {
                     const more = (h.ctl.nextEvent(0) catch return) orelse break;
                     defer more.deinit(h.gpa);
-                    h.onEvent(more);
+                    h.onEvent(more, null);
+                }
+            }
+            for (h.remotes, 0..) |*r, ridx| {
+                const c = r.ctl.load(.acquire) orelse continue;
+                var rdrained: u32 = 0;
+                while (rdrained < 64 and !h.isClosing()) : (rdrained += 1) {
+                    const more = (c.nextEvent(0) catch return) orelse break;
+                    defer more.deinit(h.gpa);
+                    h.onEvent(more, ridx);
                 }
             }
             if (h.isClosing()) return;
@@ -2247,8 +2581,7 @@ pub const Hub = struct {
             next = @min(next, h.status_tree_retry_ms);
             const dirty = h.tree_dirty or retry_tree;
             h.mu.unlock(h.io);
-            // Not connected: the `connected` event that follows marks the tree dirty again.
-            if (dirty and h.ctl.isConnected()) {
+            if (dirty) {
                 if (now - last_tree_ms >= tree_gap_ms) {
                     last_tree_ms = now;
                     h.refreshTree() catch |e| log.debug("tree: {t}", .{e});
@@ -2257,7 +2590,7 @@ pub const Hub = struct {
                     h.mu.unlock(h.io);
                 } else next = @min(next, last_tree_ms + tree_gap_ms);
             }
-            if (h.ctl.isConnected()) next = @min(next, h.readDueStatus(now));
+            next = @min(next, h.readDueStatus(now));
             h.mu.lockUncancelable(h.io);
             if (h.exit_dirty) {
                 if (now >= h.exit_publish_after_ms) h.broadcastAttentionLocked() else next = @min(next, h.exit_publish_after_ms);
@@ -2276,34 +2609,52 @@ pub const Hub = struct {
     fn broadcastRexState(h: *Hub, up: bool) void {
         h.mu.lockUncancelable(h.io);
         defer h.mu.unlock(h.io);
+        if (up == h.rex_up) return;
         h.rex_up = up;
         const text = if (up) "{\"t\":\"rex\",\"up\":true}" else "{\"t\":\"rex\",\"up\":false}";
         for (h.viewers.items) |v| v.push(.rex, text);
         if (!up) h.broadcastAttentionLocked();
     }
 
-    fn onEvent(h: *Hub, e: rex.control.Event) void {
+    fn anyConnected(h: *Hub) bool {
+        if (h.ctl.isConnected()) return true;
+        for (h.remotes) |*r| if (r.ctl.load(.acquire)) |c| {
+            if (c.isConnected()) return true;
+        };
+        return false;
+    }
+
+    fn onEvent(h: *Hub, e: rex.control.Event, ridx: ?usize) void {
+        const host = if (ridx) |i| h.remotes[i].name else h.local_name;
         switch (e) {
-            .disconnected => h.broadcastRexState(false),
+            .disconnected => {
+                h.broadcastRexState(if (h.remotes.len == 0) false else h.anyConnected());
+                h.markTreeDirty();
+            },
             .connected => |c| {
                 // Generations up to the one `open` used are already set up (its own first connection
-                // included): nothing to announce or re-read.
-                if (c.generation <= h.seen_generation) return;
-                h.seen_generation = c.generation;
-                h.resetAlerts();
+                // included): nothing to announce or re-read. Each host has its own generation.
+                var seen = &h.seen_generation;
+                if (ridx) |i| seen = &h.remotes[i].seen_gen;
+                if (c.generation <= seen.*) return;
+                const first_remote = ridx != null and seen.* == 0 and c.generation == 1;
+                seen.* = c.generation;
                 h.broadcastRexState(true);
-                if (!c.resumed) h.reattachAfterRestart();
+                if (!first_remote) {
+                    h.resetAlerts(host);
+                    if (!c.resumed) h.reattachAfterRestart(host);
+                }
                 h.markTreeDirty();
             },
             .dropped => {
-                h.resetAlerts();
+                h.resetAlerts(host);
                 h.markTreeDirty();
             },
             .server => |s| {
                 const ty = s.name;
                 if (ty.len == 0) return;
                 if (std.mem.eql(u8, ty, "block_event")) {
-                    h.handleAlert(s.parsed.value);
+                    h.handleAlert(host, s.parsed.value);
                     return;
                 }
                 for (tree_events) |name| if (std.mem.eql(u8, ty, name)) {
@@ -2316,20 +2667,41 @@ pub const Hub = struct {
         }
     }
 
-    fn resetAlerts(h: *Hub) void {
+    fn belongsTo(h: *Hub, sid: []const u8, host: []const u8) bool {
+        return std.mem.eql(u8, h.hostOfId(sid) orelse return false, host);
+    }
+
+    fn resetAlerts(h: *Hub, host: []const u8) void {
         h.mu.lockUncancelable(h.io);
         defer h.mu.unlock(h.io);
-        h.alerts.clearAll(h.gpa);
-        h.early_exit_count = 0;
+        var it = h.alerts.entries.keyIterator();
+        while (it.next()) |key| {
+            if (!h.belongsTo(key.*, host)) continue;
+            const owned = key.*;
+            _ = h.alerts.entries.remove(owned);
+            h.gpa.free(owned);
+            it = h.alerts.entries.keyIterator();
+        }
+        var i = h.early_exit_count;
+        while (i > 0) {
+            i -= 1;
+            const k = &h.early_exits[i].key;
+            if (!h.belongsTo(k.ids[0..k.slen], host)) continue;
+            h.early_exit_count -= 1;
+            h.early_exits[i] = h.early_exits[h.early_exit_count];
+        }
         h.status_tree_retry_ms = std.Io.Clock.awake.now(h.io).toMilliseconds() + 30_000;
         for (h.status_panes.items) |*p| {
+            if (!h.belongsTo(p.session(), host)) continue;
             p.due_ms = 0;
             p.confirmed = false;
             p.status = .{};
             p.exit_code = null;
         }
         h.broadcastAttentionLocked();
-        for (h.viewers.items) |v| if (!v.pane) v.pushAlert(0, true, "{\"t\":\"alert\",\"kind\":\"reset\"}");
+        if (h.remotes.len == 0) {
+            for (h.viewers.items) |v| if (!v.pane) v.pushAlert(0, true, "{\"t\":\"alert\",\"kind\":\"reset\"}");
+        }
     }
 
     fn statusPaneLocked(h: *Hub, sid: []const u8, bid: []const u8) ?*StatusPane {
@@ -2444,9 +2816,9 @@ pub const Hub = struct {
     }
 
     fn readStatus(h: *Hub, sid: []const u8, bid: []const u8) !alert.Status {
-        var api = Api.init(h.gpa, h.ctl);
-        defer api.deinit();
-        var res = try api.programStatus(sid, bid, 500);
+        var api_v = h.hostApiForId(sid) orelse return error.HostDown;
+        defer api_v.deinit();
+        var res = try api_v.programStatus(sid, bid, 500);
         defer res.deinit();
         const records = res.value.records orelse return error.BadShape;
         for (records) |r| if (r.state == null or r.state.?.len == 0) return error.BadShape;
@@ -2480,8 +2852,15 @@ pub const Hub = struct {
         if (publish) h.broadcastAttentionLocked();
     }
 
-    fn handleAlert(h: *Hub, root: std.json.Value) void {
-        const ev = alert.blockEvent(root) orelse return;
+    /// A Rex block event from one host: its session id names that host's folder, as every id the
+    /// page sees does.
+    fn handleAlert(h: *Hub, host: []const u8, root: std.json.Value) void {
+        const ev0 = alert.blockEvent(root) orelse return;
+        var ev = ev0;
+        const nsid = h.nsId(h.gpa, host, ev0.session) catch return;
+        defer h.gpa.free(nsid);
+        if (nsid.len > protocol.max_id_bytes) return;
+        ev.session = nsid;
         if (std.mem.eql(u8, ev.name, "child_exited")) {
             const payload = ev.payload orelse return;
             if (payload != .object) return;
@@ -2489,7 +2868,9 @@ pub const Hub = struct {
             if (code != .integer) return;
             h.mu.lockUncancelable(h.io);
             defer h.mu.unlock(h.io);
-            const p = h.statusPaneLocked(ev.session, ev.block) orelse return h.rememberEarlyExitLocked(ev.session, ev.block, code.integer);
+            const p = h.statusPaneLocked(ev.session, ev.block) orelse {
+                return h.rememberEarlyExitLocked(ev.session, ev.block, code.integer);
+            };
             if (p.exit_code != code.integer) {
                 p.exited(code.integer);
                 h.exit_dirty = true;
@@ -2547,11 +2928,11 @@ pub const Hub = struct {
         for (h.viewers.items) |v| if (!v.pane) v.pushAlert(key_hash, is_clear, text);
     }
 
-    /// A restarted Rex knows nothing about this client: attach again, and rebuild every stream.
-    fn reattachAfterRestart(h: *Hub) void {
-        var api = h.rexApi();
+    /// A restarted Rex knows nothing about this client. Only its streams need rebuilding.
+    fn reattachAfterRestart(h: *Hub, host: []const u8) void {
+        var api = h.hostApi(host) orelse return;
         defer api.deinit();
-        api.attachAll() catch |e| log.debug("attach_all: {t}", .{e});
+        api.attachAll() catch |e| log.debug("host {s} attach_all: {t}", .{ host, e });
         // The sessions to attach again. Their ids are the set's own keys, borrowed: a key is freed
         // only below (on this task) and by `close`, which stops this task first. A session that is
         // not attached again is forgotten, and attached when its terminal restarts or is next opened
@@ -2562,19 +2943,33 @@ pub const Hub = struct {
         h.mu.lockUncancelable(h.io);
         if (ids.ensureTotalCapacityPrecise(h.gpa, h.attached.count())) {
             var it = h.attached.keyIterator();
-            while (it.next()) |k| ids.appendAssumeCapacity(.{ .sid = k.* });
-        } else |_| h.forgetAttachedLocked();
+            while (it.next()) |k| {
+                if (h.belongsTo(k.*, host)) ids.appendAssumeCapacity(.{ .sid = k.* });
+            }
+        } else |_| {
+            var it = h.attached.keyIterator();
+            while (it.next()) |k| {
+                if (!h.belongsTo(k.*, host)) continue;
+                const owned = k.*;
+                _ = h.attached.remove(owned);
+                h.gpa.free(owned);
+                it = h.attached.keyIterator();
+            }
+        }
         h.mu.unlock(h.io);
-        for (ids.items) |*id| api.attach(id.sid) catch |e| {
-            log.debug("re-attach: {t}", .{e});
-            id.ok = false;
-        };
+        for (ids.items) |*id| {
+            api.attach(id.sid) catch |e| {
+                log.debug("re-attach: {t}", .{e});
+                id.ok = false;
+            };
+        }
         // Every stream is gone: rebuild each from a new snapshot.
         h.mu.lockUncancelable(h.io);
         defer h.mu.unlock(h.io);
         for (ids.items) |id| if (!id.ok) if (h.attached.fetchRemove(id.sid)) |kv| h.gpa.free(kv.key);
         var ti = h.terminals.valueIterator();
         while (ti.next()) |t| {
+            if (!h.belongsTo(t.*.session_id, host)) continue;
             t.*.ended.store(1 + @as(u8, @backingInt(rex.data.End.restart_needed)), .release);
             t.*.restart_after_ms = 0;
         }
@@ -2621,6 +3016,7 @@ pub const Hub = struct {
         var it = h.terminals.valueIterator();
         while (it.next()) |tp| {
             const t = tp.*;
+            if (known.unread_hosts.contains(h.hostOfId(t.session_id) orelse continue)) continue;
             var kb: [512]u8 = undefined;
             const key = terminalKey(&kb, t.session_id, t.block_id) catch continue;
             if (known.keys.contains(key)) continue;
@@ -2979,7 +3375,7 @@ test "hub: observe mode refuses input, resize and management" {
     (try waitFrame(v, isError)).?.deinit(testing.allocator);
     hs.hub.handle(v, .{ .fit = .{ .cols = 100, .rows = 30, .at = hs.at() } });
     (try waitFrame(v, isError)).?.deinit(testing.allocator);
-    hs.hub.handle(v, .{ .new_session = "x" });
+    hs.hub.handle(v, .{ .new_session = .{ .label = "x" } });
     (try waitFrame(v, isError)).?.deinit(testing.allocator);
     // Nothing reached Rex: no echo, same size, one session.
     try testing.expect((try waitFrame(v, hasHi)) == null);
@@ -3077,7 +3473,7 @@ test "hub: a pane socket shows its terminal and takes nothing else" {
     // Typing, management and reads are refused on it...
     hs.hub.handle(v, .{ .in = "hi-there\n" });
     (try waitFrame(v, isError)).?.deinit(testing.allocator);
-    hs.hub.handle(v, .{ .new_session = "x" });
+    hs.hub.handle(v, .{ .new_session = .{ .label = "x" } });
     (try waitFrame(v, isError)).?.deinit(testing.allocator);
     hs.hub.handle(v, .tree);
     (try waitFrame(v, isError)).?.deinit(testing.allocator);
@@ -3090,7 +3486,7 @@ test "hub: a pane socket shows its terminal and takes nothing else" {
     hs.hub.handle(v, .redraw);
     (try waitFrame(v, isRedraw)).?.deinit(testing.allocator);
     // A new tree goes to the page's main connection and not to the pane socket.
-    hs.hub.handle(w, .{ .new_session = "two" });
+    hs.hub.handle(w, .{ .new_session = .{ .label = "two" } });
     try hs.hub.refreshTree();
     (try waitFrame(w, isTree)).?.deinit(testing.allocator);
     try testing.expect((try waitFrame(v, isTree)) == null);
@@ -3194,7 +3590,7 @@ test "hub: only the creator gets the new session and block IDs" {
     defer hs.hub.removeViewer(creator);
     const other = try hs.hub.addViewer();
     defer hs.hub.removeViewer(other);
-    hs.hub.handle(creator, .{ .new_session = "rweb-test-created" });
+    hs.hub.handle(creator, .{ .new_session = .{ .label = "rweb-test-created" } });
     const created = struct {
         fn match(data: []const u8, binary: bool) bool {
             return !binary and std.mem.indexOf(u8, data, "\"t\":\"session_created\"") != null;
@@ -4039,7 +4435,7 @@ test "hub: re-attaching after a Rex restart with no memory forgets the sessions,
     defer hs.hub.removeViewer(v);
     (try waitFrame(v, isRedraw)).?.deinit(testing.allocator);
     flaky.fail.store(true, .release);
-    hs.hub.reattachAfterRestart();
+    hs.hub.reattachAfterRestart(hs.hub.local_name);
     flaky.fail.store(false, .release);
     // The stream is rebuilt, its session attached again on the way (restarts back off: wait a while).
     var told = false;
@@ -4113,7 +4509,7 @@ fn oneOfEach(sid: []const u8, bid: []const u8) [@typeInfo(protocol.Msg).@"union"
         .clip,
         .{ .term_action = .{ .action = .clear, .at = at } },
         .{ .observe = true },
-        .{ .new_session = "rweb-test-oom" },
+        .{ .new_session = .{ .label = "rweb-test-oom" } },
         .{ .new_terminal = sid },
         .{ .rename_session = .{ .session = sid, .label = "renamed" } },
         .{ .rename_block = .{ .session = sid, .block = bid, .label = "renamed" } },
@@ -4369,6 +4765,163 @@ fn expectAttentionWith(v: *Viewer, expected: []const u8, also: []const u8, pendi
     return error.AttentionTimeout;
 }
 
+test "hub: an unavailable secondary never opens a matching primary terminal" {
+    const a = testing.allocator;
+    const io = testing.io;
+    const primary = try fake.Fake.startLoopback(a, io);
+    defer primary.deinit();
+    const pane = try primary.createSession("rweb-test-primary");
+    const ctl = try Control.open(a, io, .{ .connector = primary.loopbackConnector() });
+    defer ctl.close();
+    // The secondary accepts the connection but never answers the handshake.
+    const path = blk: {
+        const secondary = try fake.Fake.start(a, io);
+        defer secondary.deinit();
+        break :blk try a.dupe(u8, secondary.path);
+    };
+    defer a.free(path);
+    const silent = try fake.Silent.start(a, io, path);
+    defer silent.deinit();
+    const cfg: Config = .{ .local_host_name = "primary", .hosts = &.{.{ .name = "offline", .spec = path }} };
+    const started = Io.Clock.awake.now(io).toMilliseconds();
+    const h = try Hub.open(a, io, ctl, cfg);
+    defer h.close();
+    try silent.waitAccepted(3_000);
+    try testing.expect(Io.Clock.awake.now(io).toMilliseconds() - started < rex.ws.handshake_timeout_ms);
+    const sid = try h.nsId(a, "offline", pane.session_id);
+    defer a.free(sid);
+    const v = try h.addViewer();
+    defer h.removeViewer(v);
+    try testing.expectError(error.StreamFailed, h.openTerminal(v, sid, pane.block_id));
+    try testing.expect(viewedTerminal(v) == null and h.ctlForId(sid) == null);
+    const tree = h.treeJson() orelse return error.NoTree;
+    defer a.free(tree);
+    try testing.expect(std.mem.indexOf(u8, tree, "rweb-test-primary") != null);
+    try testing.expect(std.mem.indexOf(u8, tree, "\"name\":\"offline\",\"down\":true") != null);
+    try fakePaneEvent(primary, pane, "child_exited", .{ .exit_code = 3 });
+    try expectAttentionWith(v, "primary:session:", "\"exit_code\":3", false);
+}
+
+test "hub: two hosts with identical Rex IDs route opens, status, and management independently" {
+    const a = testing.allocator;
+    const io = testing.io;
+    const local = try fake.Fake.startLoopback(a, io);
+    defer local.deinit();
+    const other = try fake.Fake.start(a, io);
+    defer other.deinit();
+    const lp = try local.createSession("rweb-test-primary");
+    const rp = try other.createSession("rweb-test-secondary");
+    try testing.expectEqualStrings(lp.session_id, rp.session_id);
+    try testing.expectEqualStrings(lp.block_id, rp.block_id);
+    try local.feed(lp.block_id, "local screen\r\n");
+    try other.feed(rp.block_id, "secondary screen\r\n");
+
+    const ctl = try Control.open(a, io, .{ .connector = local.loopbackConnector(), .reconnect = false });
+    defer ctl.close();
+    other.holdNext("session.attach_all");
+    // "session" also starts the raw ID. Listing the remote must not strip it twice.
+    const h = try Hub.open(a, io, ctl, .{ .local_host_name = "primary", .hosts = &.{.{ .name = "session", .spec = other.path }}, .transfer = .{ .enabled = true, .upload_dir = "/nonexistent" } });
+    defer h.close();
+    defer other.releaseHeld();
+    try other.waitHeld(3_000);
+    const lid = try h.nsId(a, "primary", lp.session_id);
+    defer a.free(lid);
+    const rid = try h.nsId(a, "session", rp.session_id);
+    defer a.free(rid);
+    const v = try h.addViewer();
+    defer h.removeViewer(v);
+    try testing.expect(h.ctlForId(lid) == ctl and h.ctlForId(rid) == null);
+    other.releaseHeld();
+    const both = struct {
+        fn match(data: []const u8, binary: bool) bool {
+            return isTree(data, binary) and std.mem.indexOf(u8, data, "rweb-test-secondary") != null;
+        }
+    }.match;
+    const tree = (try waitFrame(v, both)) orelse return error.NoRemoteTree;
+    defer tree.deinit(a);
+    try testing.expect(std.mem.indexOf(u8, tree.data, lid) != null and std.mem.indexOf(u8, tree.data, rid) != null);
+    try testing.expect(h.ctlForId("missing:session:1") == null);
+    const rctl = h.ctlForId(rid) orelse return error.MissingControl;
+    try testing.expect(rctl.opts.connector.?.context == h.remotes[0].host.connector().?.context);
+    try h.openTerminal(v, rid, rp.block_id);
+    const redraw = (try waitFrame(v, isRedraw)) orelse return error.NoRedraw;
+    defer redraw.deinit(a);
+    try testing.expect(std.mem.indexOf(u8, redraw.data, "secondary screen") != null);
+    try testing.expect(std.mem.indexOf(u8, redraw.data, "local screen") == null);
+    const at: protocol.Target = .{ .session = rid, .block = rp.block_id };
+    h.handle(v, .{ .ul = .{ .at = at, .name = "report.txt", .size = 12 } });
+    const refusal = (try waitFrame(v, isError)) orelse return error.NoRefusal;
+    defer refusal.deinit(a);
+    try testing.expect(std.mem.indexOf(u8, refusal.data, "only on the bridge host") != null);
+
+    try fakePaneEvent(local, lp, "child_exited", .{ .exit_code = 9 });
+    try expectAttentionWith(v, lid, "\"exit_code\":9", false);
+
+    // A restart invalidates only this host's attachments and data streams.
+    try other.restart();
+    const restarted = (try waitFrame(v, isNotice)) orelse return error.NoRestart;
+    defer restarted.deinit(a);
+    try other.feed(rp.block_id, "after restart\r\n");
+    const output = (try waitFrame(v, hasText("after restart"))) orelse return error.NoRemoteOutput;
+    output.deinit(a);
+    {
+        h.mu.lockUncancelable(io);
+        defer h.mu.unlock(io);
+        const p = h.statusPaneLocked(lid, lp.block_id) orelse return error.NoLocalStatus;
+        try testing.expect(p.confirmed and p.exit_code == 9);
+    }
+    // The remote file exists only under the second fake's files root. The download
+    // needs both the raw attachment ID after restart and the ticket issuer's connector.
+    const path = try std.fs.path.join(a, &.{ other.files_root.?, "remote.txt" });
+    defer a.free(path);
+    {
+        const file = try Io.Dir.cwd().createFile(io, path, .{});
+        defer file.close(io);
+        try file.writeStreamingAll(io, "secondary file");
+    }
+    h.handle(v, .{ .dl = .{ .at = at, .path = path } });
+    const ticketFrame = struct {
+        fn match(data: []const u8, binary: bool) bool {
+            return !binary and std.mem.indexOf(u8, data, "\"kind\":\"download\"") != null;
+        }
+    }.match;
+    const frame = (try waitFrame(v, ticketFrame)) orelse return error.NoDownload;
+    defer frame.deinit(a);
+    const parsed = try std.json.parseFromSlice(struct { token: []const u8 }, a, frame.data, .{ .ignore_unknown_fields = true });
+    defer parsed.deinit();
+    var entry = h.xfers.take(parsed.value.token, .download) orelse return error.NoTicket;
+    defer entry.deinit(a);
+    var stream = try rex.transfer.Stream.openWith(a, io, entry.socket_path, entry.connector, entry.ticket, rex.ws.handshake_timeout_ms);
+    defer stream.deinit();
+    const bytes = (try stream.next()) orelse return error.NoBytes;
+    defer a.free(bytes);
+    try testing.expectEqualStrings("secondary file", bytes);
+
+    // Local Rex cannot reconnect. The remote still publishes tree changes and exit status.
+    local.dropControlConnections();
+    const offline = struct {
+        fn match(data: []const u8, binary: bool) bool {
+            return !binary and std.mem.indexOf(u8, data, "\"name\":\"primary\",\"down\":true") != null;
+        }
+    }.match;
+    const after = (try waitFrame(v, offline)) orelse return error.NoOfflineTree;
+    defer after.deinit(a);
+    try testing.expect(std.mem.indexOf(u8, after.data, rid) != null and std.mem.indexOf(u8, after.data, lid) == null);
+    try fakePaneEvent(other, rp, "child_exited", .{ .exit_code = 7 });
+    try expectAttentionWith(v, rid, "\"exit_code\":7", false);
+    h.handle(v, .{ .new_session = .{ .host = "session", .label = "rweb-test-created-remotely" } });
+    const created = struct {
+        fn match(data: []const u8, binary: bool) bool {
+            return !binary and std.mem.indexOf(u8, data, "\"t\":\"session_created\",\"session\":\"session:session:") != null;
+        }
+    }.match;
+    const reply = (try waitFrame(v, created)) orelse return error.NoCreatedSession;
+    reply.deinit(a);
+    local.mu.lockUncancelable(io);
+    defer local.mu.unlock(io);
+    try testing.expectEqual(@as(usize, 1), local.sessions.items.len);
+}
+
 test "hub: attention stays pending until the first read confirms an idle pane" {
     const a = testing.allocator;
     const io = testing.io;
@@ -4395,8 +4948,11 @@ fn fakePaneEvent(f: *fake.Fake, pane: anytype, name: []const u8, payload: anytyp
     f.broadcastEvent(text);
 }
 
-fn expectPaneIndicator(v: *Viewer, pane: anytype, state: alert.State, code: ?i64) !void {
-    const indicator = try std.json.Stringify.valueAlloc(testing.allocator, .{ .session = pane.session_id, .block = pane.block_id, .state = state, .exit_code = code }, .{ .emit_null_optional_fields = false });
+fn expectPaneIndicator(v: *Viewer, h: *Hub, pane: anytype, state: alert.State, code: ?i64) !void {
+    // Use the same ID shape as the session tree.
+    const nsid = try h.nsId(testing.allocator, h.local_name, pane.session_id);
+    defer testing.allocator.free(nsid);
+    const indicator = try std.json.Stringify.valueAlloc(testing.allocator, .{ .session = nsid, .block = pane.block_id, .state = state, .exit_code = code }, .{ .emit_null_optional_fields = false });
     defer testing.allocator.free(indicator);
     const expected = try std.fmt.allocPrint(testing.allocator, "\"items\":[],\"statuses\":[{s}]", .{indicator});
     defer testing.allocator.free(expected);
@@ -4418,9 +4974,9 @@ test "hub: confirmed pane status is separate from actionable items and terminal 
     try expectAttention(v, "\"items\":[],\"statuses\":[]", false);
 
     try fakePaneEvent(f, pane, "child_exited", .{ .exit_code = 0 });
-    try expectPaneIndicator(v, pane, .passed, 0);
+    try expectPaneIndicator(v, h, pane, .passed, 0);
     try fakePaneEvent(f, pane, "child_exited", .{ .exit_code = 17 });
-    try expectPaneIndicator(v, pane, .failed, 17);
+    try expectPaneIndicator(v, h, pane, .failed, 17);
     try fakePaneEvent(f, pane, "process_changed", .{ .foreground = .{ .pid = 7 } });
     try expectAttention(v, "\"items\":[],\"statuses\":[]", false);
 
@@ -4430,7 +4986,7 @@ test "hub: confirmed pane status is separate from actionable items and terminal 
     f.mu.unlock(io);
     const report = .{ .record = .{ .state = "working" } };
     try fakePaneEvent(f, pane, "program_status_changed", report);
-    try expectPaneIndicator(v, pane, .working, null);
+    try expectPaneIndicator(v, h, pane, .working, null);
     f.mu.lockUncancelable(io);
     const reads = f.status_reads;
     f.mu.unlock(io);
@@ -4445,7 +5001,9 @@ test "hub: confirmed pane status is separate from actionable items and terminal 
     {
         h.mu.lockUncancelable(io);
         defer h.mu.unlock(io);
-        const p = h.statusPaneLocked(pane.session_id, pane.block_id).?;
+        const pns = try h.nsId(testing.allocator, h.local_name, pane.session_id);
+        defer testing.allocator.free(pns);
+        const p = h.statusPaneLocked(pns, pane.block_id).?;
         try testing.expect(p.confirmed and p.due_ms == Hub.no_status_due);
     }
     {
@@ -4455,16 +5013,16 @@ test "hub: confirmed pane status is separate from actionable items and terminal 
     }
     try fakePaneEvent(f, pane, "child_exited", .{ .exit_code = 1 });
     try fakePaneEvent(f, pane, "program_status_removed", .{ .reason = "child_exited" });
-    try expectPaneIndicator(v, pane, .failed, 1);
+    try expectPaneIndicator(v, h, pane, .failed, 1);
     try fakePaneEvent(f, pane, "program_status_changed", report);
-    try expectPaneIndicator(v, pane, .working, null);
+    try expectPaneIndicator(v, h, pane, .working, null);
     h.broadcastRexState(false);
     try expectAttention(v, "\"items\":[],\"statuses\":[]", true);
     f.mu.lockUncancelable(io);
     f.status_payload = "{\"records\":[{\"state\":\"done\"}]}";
     f.mu.unlock(io);
     f.dropControlConnections();
-    try expectPaneIndicator(v, pane, .done, null);
+    try expectPaneIndicator(v, h, pane, .done, null);
     f.mu.lockUncancelable(io);
     f.status_payload = "{\"records\":[]}";
     f.mu.unlock(io);
@@ -4488,7 +5046,7 @@ test "hub: an exit before tree discovery reaches the newly listed pane" {
     try fakePaneEvent(f, pane, "child_exited", .{ .exit_code = 3 });
     try fakePaneEvent(f, pane, "program_status_removed", .{ .reason = "child_exited" });
     f.broadcastEvent("{\"type\":\"session_created\",\"payload\":{}}");
-    try expectPaneIndicator(v, pane, .failed, 3);
+    try expectPaneIndicator(v, h, pane, .failed, 3);
 }
 
 test "hub: attention hydrates without viewers and reconciles all records after removal and reconnect" {

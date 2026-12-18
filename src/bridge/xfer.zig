@@ -13,6 +13,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const rex = @import("rex");
 const fsparse = @import("fsparse.zig");
 const sys = @import("sys.zig");
 const win_sec = @import("win_sec.zig");
@@ -69,6 +70,9 @@ pub const Entry = struct {
     /// back invalidates an upload started before the switch).
     viewer_id: u64 = 0,
     view_gen: u64 = 0,
+    /// Download: the endpoint of the Rex control that issued the ticket. Borrowed from the hub.
+    socket_path: []const u8 = "",
+    connector: ?rex.ws.Connector = null,
 
     pub fn deinit(e: *Entry, gpa: Allocator) void {
         gpa.free(e.name);

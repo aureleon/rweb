@@ -26,7 +26,7 @@ owner's machines, tailnet, accounts or private repositories goes here (AGENTS.md
 
 ## Handoff
 
-This checkpoint in the bridge and browser integration review covers “Add verified SSH transport for Rex”.
+This checkpoint in the bridge and browser integration review covers “Route terminals and transfers to configured hosts”.
 
 **2026-12-16.** The README links to [rterm](https://github.com/lexlapax/rterm), an independent
 Android project. This documentation change on `wt/rterm-sibling` changes no protocol or runtime.

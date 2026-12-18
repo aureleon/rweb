@@ -275,20 +275,20 @@ pub const Fake = struct {
         return f.last_method_buf[0..f.last_method_len];
     }
 
-    /// Listen on a fresh local endpoint (`/tmp/...sock` on POSIX, `\\.\pipe\...` on Windows) and
-    /// start serving.
+    /// Listen on a fresh socket under TMPDIR, or on a named pipe on Windows.
     pub fn start(gpa: Allocator, io: Io) !*Fake {
         var rnd: [6]u8 = undefined;
         io.random(&rnd);
+        const tmp = if (comptime builtin.os.tag == .windows) "" else if (std.c.getenv("TMPDIR")) |p| std.mem.trimEnd(u8, std.mem.sliceTo(p, 0), "/") else "/tmp";
         const path = if (comptime builtin.os.tag == .windows)
             try gpa.print("\\\\.\\pipe\\rweb-fake-{x}", .{rnd})
         else
-            try gpa.print("/tmp/rweb-fake-{x}.sock", .{rnd});
+            try gpa.print("{s}/f{x}.s", .{ if (tmp.len > 0) tmp else "/tmp", rnd });
         errdefer gpa.free(path);
         const f = try gpa.create(Fake);
         errdefer gpa.destroy(f);
         f.* = .{ .gpa = gpa, .io = io, .path = path };
-        try f.makeFilesRoot(rnd);
+        try f.makeFilesRoot(rnd, if (tmp.len > 0) tmp else "/tmp");
         errdefer f.removeFilesRoot();
         try f.listen();
         return f;
@@ -330,7 +330,7 @@ pub const Fake = struct {
         return ws.Stream.fromNet(stream);
     }
 
-    fn makeFilesRoot(f: *Fake, rnd: [6]u8) !void {
+    fn makeFilesRoot(f: *Fake, rnd: [6]u8, tmp: []const u8) !void {
         var dir_buf: [512]u8 = undefined;
         const dir: []const u8 = if (comptime builtin.os.tag == .windows) blk: {
             const GetTempPathW = struct {
@@ -343,7 +343,7 @@ pub const Fake = struct {
             const un = try std.unicode.utf16LeToUtf8(&tmp_utf8, wtmp[0..wn]);
             const base = std.mem.trimEnd(u8, tmp_utf8[0..un], "\\/");
             break :blk try std.fmt.bufPrint(&dir_buf, "{s}\\rweb-fake-files-{x}", .{ base, rnd });
-        } else try std.fmt.bufPrint(&dir_buf, "/tmp/rweb-fake-files-{x}", .{rnd});
+        } else try std.fmt.bufPrint(&dir_buf, "{s}/rweb-fake-files-{x}", .{ tmp, rnd });
         if (comptime builtin.os.tag == .windows) {
             try Io.Dir.cwd().createDirPath(f.io, dir);
         } else {

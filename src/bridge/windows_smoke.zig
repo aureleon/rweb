@@ -1,5 +1,5 @@
-//! Standalone browser smoke test for the native Windows bridge. The only upstream
-//! is the synthetic Rex made here. This build does not discover or connect to a live Rex.
+//! Standalone browser smoke test for the native bridge. All upstream
+//! endpoints are synthetic Rex instances. This build never discovers or connects to a live Rex.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -19,10 +19,11 @@ pub fn main(init: std.process.Init) !void {
     const console = Io.File.stderr();
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     if (args.len == 2 and std.mem.eql(u8, args[1], "--help")) {
-        try Io.File.stdout().writeStreamingAll(io, "Run rweb-windows-smoke from an interactive console and open the displayed loopback URL. Ctrl+C stops it.\n");
+        try Io.File.stdout().writeStreamingAll(io, "Run rweb-windows-smoke [--two-hosts] from an interactive console and open the displayed loopback URL. Ctrl+C stops it.\n");
         return;
     }
-    if (args.len != 1) return error.UnexpectedArguments;
+    const two_hosts = args.len == 2 and std.mem.eql(u8, args[1], "--two-hosts");
+    if (args.len != 1 and !two_hosts) return error.UnexpectedArguments;
     if (!try console.isTty(io)) return error.InteractiveConsoleRequired;
 
     var token: [layout.secret_len]u8 = undefined;
@@ -36,7 +37,20 @@ pub fn main(init: std.process.Init) !void {
     try fake.feed(session.block_id, "\x1b[32mNative rweb smoke test\x1b[0m \xe2\x80\x94 synthetic Rex\r\nType here to see your input echoed.\r\n> ");
     const ctl = try rex.control.Control.open(gpa, io, .{ .connector = fake.loopbackConnector() });
     defer ctl.close();
-    const h = try hub.Hub.open(gpa, io, ctl, .{ .token_mode = true, .version = @import("build_options").version });
+    const remote = if (two_hosts) try @import("rex_fake").Fake.start(gpa, io) else null;
+    defer if (remote) |r| r.deinit();
+    var hosts: [1]hub.HostSpec = undefined;
+    if (remote) |r| {
+        const other = try r.createSession("rweb-test-secondary");
+        try r.feed(other.block_id, "Remote fixture ready\r\n> ");
+        hosts[0] = .{ .name = "builder", .spec = r.path };
+    }
+    const h = try hub.Hub.open(gpa, io, ctl, .{
+        .token_mode = true,
+        .version = @import("build_options").version,
+        .local_host_name = if (two_hosts) "desktop" else null,
+        .hosts = if (two_hosts) &hosts else &.{},
+    });
     defer h.close();
     const srv = blk: {
         var bound = try server.bindIpv4Loopback(io, 0);

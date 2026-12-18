@@ -8,6 +8,8 @@ in 0.4.0 (2026-12-03), and for slow-link, naming, disconnect and Windows lock-ra
 
 ## What it does
 
+With multiple hosts, listings and downloads go through the Rex that owns the selected session. The upload folder belongs to the bridge machine. The bridge refuses uploads for remote sessions; it does not paste a bridge-local file path into a remote shell. Clipboard images use the same upload rules.
+
 - **Download.** ⋯ menu, "Download a file…": a picker (folders first, filter, hidden-file switch, a typed
   `/path`, `~/path`, or Windows drive path `C:\path` plus Enter; UNC paths `\\...` and `//...` are refused) starting at the terminal's own folder. Tapping a file starts an ordinary
   browser download.

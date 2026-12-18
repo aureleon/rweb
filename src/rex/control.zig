@@ -173,11 +173,22 @@ pub const Control = struct {
     /// Connect and complete the welcome. Fails if it cannot, so a caller sees a bad socket or
     /// revision at once; later drops are handled by the reader task.
     pub fn open(gpa: Allocator, io: Io, opts: Options) !*Control {
+        return start(gpa, io, opts, false);
+    }
+
+    /// Let the reader make the first connection in the background. Calls while disconnected
+    /// fail with NotConnected. The path and connector must outlive this control, as for open.
+    pub fn openDeferred(gpa: Allocator, io: Io, opts: Options) !*Control {
+        if (!opts.reconnect) return error.ReconnectDisabled;
+        return start(gpa, io, opts, true);
+    }
+
+    fn start(gpa: Allocator, io: Io, opts: Options, deferred: bool) !*Control {
         const c = try gpa.create(Control);
         errdefer gpa.destroy(c);
         c.* = .{ .gpa = gpa, .io = io, .opts = opts };
         errdefer c.freeState();
-        try c.connectOnce();
+        if (!deferred) try c.connectOnce();
         c.reader = try io.concurrent(readerMain, .{c});
         return c;
     }
@@ -624,7 +635,7 @@ pub const Control = struct {
             const closing = c.closing;
             const dead = c.conn;
             c.conn = null; // no new writers from here on
-            if (!closing) c.pushLocked(.disconnected);
+            if (!closing and dead != null) c.pushLocked(.disconnected);
             // Writers already on it fail fast once the socket is shut; wait them out, even when
             // cancelled (`close` cancels this task and frees the Control afterwards).
             if (dead) |cn| {

@@ -84,6 +84,10 @@ pub const max_path_bytes = 1024;
 /// The terminal a message was asked for (see the note on `paste` above).
 pub const Target = struct { session: []const u8, block: []const u8 };
 
+/// A `new_session` message: a label for the new session, and the host (`--rex-host`) to make it
+/// on; no host is the bridge's own.
+pub const NewSession = struct { label: ?[]const u8 = null, host: ?[]const u8 = null };
+
 pub const Msg = union(enum) {
     tree,
     open: struct { session: []const u8, block: []const u8 },
@@ -110,7 +114,8 @@ pub const Msg = union(enum) {
     /// `clear` or `reset` the open terminal.
     term_action: struct { action: TermAction, at: ?Target = null },
     observe: bool,
-    new_session: ?[]const u8,
+    /// A new session, on the local host unless `host` names another one (`--rex-host`).
+    new_session: ?NewSession,
     new_terminal: []const u8,
     rename_session: struct { session: []const u8, label: []const u8 },
     rename_block: struct { session: []const u8, block: []const u8, label: []const u8 },
@@ -198,7 +203,10 @@ pub fn parse(arena: Allocator, text: []const u8) ParseError!Msg {
             if (on != .bool) return error.BadField;
             break :blk .{ .observe = on.bool };
         },
-        .new_session => .{ .new_session = if (o.get("label") != null) try label(o, "label") else null },
+        .new_session => .{ .new_session = if (o.get("label") != null or o.get("host") != null) .{
+            .label = if (o.get("label") != null) try label(o, "label") else null,
+            .host = if (o.get("host") != null) try str(o, "host", max_id_bytes) else null,
+        } else null },
         .new_terminal => .{ .new_terminal = try str(o, "session", max_id_bytes) },
         .destroy_session => .{ .destroy_session = try str(o, "session", max_id_bytes) },
         .rename_session => .{ .rename_session = .{ .session = try str(o, "session", max_id_bytes), .label = try label(o, "label") } },
