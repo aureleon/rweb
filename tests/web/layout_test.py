@@ -488,11 +488,11 @@ class LayoutTest(WorkspaceFixture):
         self.page.evaluate('() => new Promise(requestAnimationFrame)')
         return [m for m in self.main_sent if m['t'] in ('key', 'in', 'paste')]
 
-    def assert_ctrl_pair(self, letter):
+    def assert_ctrl_pair(self, letter, text):
         frames = self.input_frames()
         self.assertEqual([m['t'] for m in frames], ['key', 'key'], frames)
         self.assertEqual([(m['key']['key'], m['key']['mods'], m['key']['action'], m['key']['text'])
-                          for m in frames], [('key_' + letter, 'ctrl', action, '') for action in ('press', 'release')])
+                          for m in frames], [('key_' + letter, 'ctrl', action, text) for action in ('press', 'release')])
         self.assertEqual([m['key']['unshifted_codepoint'] for m in frames], [ord(letter)] * 2)
         self.main_sent.clear()
 
@@ -524,14 +524,14 @@ class LayoutTest(WorkspaceFixture):
         ta = self.loc('#term textarea')
         ta.focus()
         expect(ta).to_be_focused()
-        for letter in ('w', 'u', 'c'):
+        for letter in ('w', 'u', 'c', 'i'):
             with self.subTest(ctrl=letter):
                 self.chord(ta, letter, ctrlKey=True)
-                self.assert_ctrl_pair(letter)
+                self.assert_ctrl_pair(letter, letter)
         for letter in ('w', 'u'):
             self.loc('#more').click()
             self.page.get_by_role('menuitem', name='Send Ctrl+' + letter.upper(), exact=True).click()
-            self.assert_ctrl_pair(letter)
+            self.assert_ctrl_pair(letter, '')
 
         ta.focus()
         for mods in ({'metaKey': True}, {'ctrlKey': True}, {'ctrlKey': True, 'shiftKey': True}):

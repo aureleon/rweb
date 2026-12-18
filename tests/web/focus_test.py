@@ -58,6 +58,68 @@ class FocusTest(unittest.TestCase):
     def test_xterm_workspace_key(self):
         self.keyboard_path(True)
 
+    def mobile_modifier_path(self, xterm):
+        self.start('phone', 393, 852, xterm=xterm, platform='iPhone')
+        self.open_build()
+        field = self.loc('#term textarea')
+        field.focus()
+        ctrl = self.loc('#keys [data-latch=ctrl]')
+        alt = self.loc('#keys [data-latch=alt]')
+
+        def latch():
+            ctrl.tap()
+            alt.tap()
+            expect(ctrl).to_have_attribute('aria-pressed', 'true')
+            expect(alt).to_have_attribute('aria-pressed', 'true')
+            expect(field).to_be_focused()
+
+        def assert_chord(key, mods, text, actions):
+            frames = [frame for frame in self.input_frames() if frame.get('key', {}).get('key') not in ('control_left', 'control_right')]
+            self.assertEqual([f['t'] for f in frames], ['key'] * len(actions), frames)
+            self.assertEqual([(f['key']['key'], f['key']['mods'], f['key']['text'],
+                               f['key']['unshifted_codepoint'], f['key']['action']) for f in frames],
+                             [('key_' + key, mods, text, ord(key), a) for a in actions])
+            self.main_sent.clear()
+
+        self.main_sent.clear()
+        latch()
+        self.page.keyboard.down('j')
+        self.page.keyboard.down('j')
+        self.page.keyboard.up('j')
+        assert_chord('j', 'ctrl+alt', 'j', ('press', 'repeat', 'release'))
+        expect(ctrl).to_have_attribute('aria-pressed', 'false')
+        expect(alt).to_have_attribute('aria-pressed', 'false')
+        self.page.keyboard.press('j')
+        assert_chord('j', '', 'j', ('press', 'release'))
+        self.page.keyboard.press('Control+i')
+        assert_chord('i', 'ctrl', 'i', ('press', 'release'))
+
+        # This feeds the same committed-text path as a software keyboard and carries no keydown.
+        latch()
+        self.page.keyboard.insert_text('j')
+        assert_chord('j', 'ctrl+alt', 'j', ('press', 'release'))
+        self.page.keyboard.insert_text('q')
+        self.assertEqual(self.input_frames(), [{'t': 'in', 'd': 'q'}])
+        self.main_sent.clear()
+
+        # An Option-produced glyph is still text but it must not replace the base key codepoint.
+        for event in ('keydown', 'keyup'):
+            field.evaluate('''(target, type) => target.dispatchEvent(new KeyboardEvent(type, {
+                key: '∆', code: 'KeyJ', altKey: true, bubbles: true, cancelable: true,
+            }))''', event)
+        assert_chord('j', 'alt', '∆', ('press', 'release'))
+        for event in ('keydown', 'keyup'):
+            field.evaluate('''(target, type) => target.dispatchEvent(new KeyboardEvent(type, {
+                key: '∆', code: 'KeyJ', altKey: true, ctrlKey: true, bubbles: true, cancelable: true,
+            }))''', event)
+        assert_chord('j', 'ctrl+alt', 'j', ('press', 'release'))
+
+    def test_phone_wterm_modifiers(self):
+        self.mobile_modifier_path(False)
+
+    def test_phone_xterm_modifiers(self):
+        self.mobile_modifier_path(True)
+
     def test_menu_focus(self):
         self.start('desktop', 1360, 900)
         self.open_build()

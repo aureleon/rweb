@@ -106,7 +106,7 @@ if (kind === 'wterm') {
       const typed = this.onData, asPaste = !!ev && K.isPasteInput(ev.inputType);
       this.onData = (d, ...rest) => {
         if (asPaste || K.commitIsPaste(d)) { try { if (this.selectionActions) this.selectionActions.clearSelection(); } catch {} wtermPaste(String(d)); }
-        else typed.call(this, d, ...rest);
+        else if (ev?.inputType !== 'insertText' || !sendSoftChord(d)) typed.call(this, d, ...rest);
       };
       try { return orig.call(this, ev); } finally { this.onData = typed; }
     };
@@ -249,6 +249,22 @@ function clearLatched() {
   syncLatchButtons();
 }
 
+// A software keyboard commits text without a physical key event. Forward a single
+// latched key through Rex so traditional and enhanced keyboard modes both work.
+function sendSoftChord(text, key = K.keyFromText(text)) {
+  const mods = activeMods();
+  if (!mods.ctrl && !mods.alt && !mods.shift) return false;
+  if (!key) return false;
+  if (!canType()) { if (state.current) notice(whyNot()); return true; }
+  const typed = mods.shift ? K.keyText(key, true) : text;
+  const chord = K.syntheticKey(key, mods, typed);
+  state.lastKeyAt = Date.now(); clearAlert(state.current.session, state.current.block);
+  send({t: 'key', key: chord});
+  send({t: 'key', key: {...chord, action: 'release'}});
+  markHeldChordsUsed(); clearLatched();
+  return true;
+}
+
 // Pastes, mouse reports and keys xterm.js encodes come through onData. On a touch device typed
 // text does not (see the soft keyboard below).
 const PASSIVE_INPUT_RE = /^(?:\x1b\[[IO]|\x1b\[<35;[0-9;]+[Mm])+$/;
@@ -258,10 +274,10 @@ term.onData(d => {
   if (!d) return;
   if (!canType()) { if (state.current && !link.healthy) notice(whyNot()); return; }
   if (d === '\r') softReset();                       // a new line starts: forget what was typed
-  const r = K.applyLatched(activeMods(), d);
-  if (r.used) { markHeldChordsUsed(); clearLatched(); }
-  if (!PASSIVE_INPUT_RE.test(r.text)) { state.lastKeyAt = Date.now(); clearAlert(state.current.session, state.current.block); }
-  send({t: 'in', d: r.text});
+  const key = d === '\r' ? 'enter' : d === '\x7f' ? 'backspace' : '';
+  if (key && sendSoftChord('', key)) return;
+  if (!PASSIVE_INPUT_RE.test(d)) { state.lastKeyAt = Date.now(); clearAlert(state.current.session, state.current.block); }
+  send({t: 'in', d});
 });
 term.onBinary(d => { d = K.stripReplies(d); if (d && canType()) send({t: 'in', d}); });
 
@@ -377,21 +393,24 @@ $('term').addEventListener('beforeinput', e => {
 // type what came). The shell's own echo is then the only display, as with a desktop keyboard.
 const soft = {on: termKind === 'xterm' && matchMedia('(pointer: coarse)').matches, prev: '', composing: false};
 function softReset() { soft.prev = ''; if (term.textarea && term.textarea.value !== '') term.textarea.value = ''; }
-function softSync(pasted) {
+function softSync(inputType) {
   const ta = term.textarea, now = ta.value;
-  const e = K.editsBetween(soft.prev, now);
+  const prev = soft.prev, e = K.editsBetween(prev, now);
   soft.prev = now;
   if (!e.deletes && !e.inserts) return;
   if (!canType()) { if (state.current) notice(whyNot()); return; }
   // A paste the beforeinput listener could not take, or text the keyboard committed that does not
   // look like typing (keys.js `commitIsPaste`: lines, ESC or C1, or long): it goes the paste way.
-  if (pasted || K.commitIsPaste(e.inserts)) {
+  if (K.isPasteInput(inputType) || K.commitIsPaste(e.inserts)) {
     if (e.deletes) send({t: 'in', d: '\x7f'.repeat(e.deletes)});
     return sendPaste(e.inserts);
   }
   // A soft keyboard cannot type ESC or C1 controls; any in the box came from somewhere else.
-  let ins = K.cleanPaste(e.inserts);
-  if (!e.deletes) { const r = K.applyLatched(activeMods(), ins); if (r.used) { markHeldChordsUsed(); clearLatched(); } ins = r.text; }
+  const ins = K.cleanPaste(e.inserts);
+  if (!e.deletes && !soft.composing && inputType === 'insertText' && sendSoftChord(ins)) {
+    ta.value = soft.prev = prev;
+    return;
+  }
   state.lastKeyAt = Date.now();
   send({t: 'in', d: '\x7f'.repeat(e.deletes) + ins});
   if (!soft.composing && Array.from(now).length > 100) softReset();   // keep the text box short
@@ -406,15 +425,16 @@ function softSync(pasted) {
   root.addEventListener('compositionupdate', only(() => {}), true);
   root.addEventListener('compositionend', only(() => { soft.composing = false; }), true);
   root.addEventListener('beforeinput', only(() => {}), true);
-  root.addEventListener('input', only(e => softSync(K.isPasteInput(e.inputType))), true);
+  root.addEventListener('input', only(e => softSync(e.inputType)), true);
 })();
 
 // Physical keys go to Rex, which encodes them for the program's keyboard mode. Keys with no usable
 // code (phone keyboards, input methods) are the soft keyboard's business.
 const appleKeyboard = /Mac|iPhone|iPad|iPod/.test(navigator.platform);
 const clipboardKeys = new Set();
+const virtualChords = new Map();
 let nativePasteKey = false;
-$('term').addEventListener('focusout', () => { clipboardKeys.clear(); nativePasteKey = false; });
+$('term').addEventListener('focusout', () => { clipboardKeys.clear(); virtualChords.clear(); nativePasteKey = false; });
 // Let the browser perform ordinary paste. Do not let the renderer encode the V as
 // terminal input or call preventDefault: the paste event above carries the plain text.
 for (const type of ['keydown', 'keyup']) $('term').addEventListener(type, e => {
@@ -469,19 +489,25 @@ for (const type of ['keydown', 'keyup']) {
 }
 term.attachCustomKeyEventHandler(e => {
   if (e.type !== 'keydown' && e.type !== 'keyup') return false;
-  const softKey = e.isComposing || e.keyCode === 229 || e.key === 'Unidentified' || !e.code;
+  const deviceMods = {shift: e.shiftKey, ctrl: e.ctrlKey, alt: e.altKey, super: e.metaKey};
+  const key = K.snake(e.code || '') || (e.ctrlKey || e.altKey || e.metaKey ? K.keyFromText(e.key) : '');
+  const softKey = e.isComposing || e.keyCode === 229 || e.key === 'Unidentified' || !key;
   if (softKey) { state.soft = true; if (!e.code && termKind === 'xterm') soft.on = true; }
-  if (soft.on && e.type === 'keydown') {
+  const previous = virtualChords.get(key);
+  if (e.type === 'keyup') virtualChords.delete(key);
+  const virtual = activeMods();
+  const modified = previous || e.ctrlKey || e.altKey || e.shiftKey || e.metaKey || virtual.ctrl || virtual.alt || virtual.shift;
+  if (soft.on && e.type === 'keydown' && (softKey || !modified)) {
     // Backspace: with text in the box the input event does the deleting; with none, xterm sends DEL.
     if (e.key === 'Backspace') return term.textarea.value.length === 0;
     if (e.key === 'Enter') return true;               // xterm sends the line end, and the box is cleared
     if (softKey) return false;                          // everything else is the input event's job
   }
   if (softKey) return true;
-  if (state.soft && (e.key === 'Enter' || e.key === 'Backspace')) return true;
-  if (clipboardShortcut(e)) { e.preventDefault(); return false; }
+  if (state.soft && !modified && (e.key === 'Enter' || e.key === 'Backspace')) return true;
+  if (!previous && clipboardShortcut(e)) { e.preventDefault(); return false; }
   // Ctrl+Alt+arrow moves focus; Ctrl+Alt+Shift+arrow swaps with the pane that way (0.6.0 C2).
-  if (split.live && e.ctrlKey && e.altKey && !e.metaKey && /^Arrow/.test(e.key)) {
+  if (!previous && split.live && e.ctrlKey && e.altKey && !e.metaKey && /^Arrow/.test(e.key)) {
     if (e.type === 'keydown') {
       const dir = e.key.slice(5).toLowerCase();
       if (e.shiftKey) splitSwap(dir); else splitMove(dir);
@@ -489,10 +515,25 @@ term.attachCustomKeyEventHandler(e => {
     e.preventDefault(); return false;
   }
   if (!canType()) { if (e.type === 'keydown' && state.current && !link.healthy) notice(whyNot()); return false; }
-  const mods = {shift: e.shiftKey, ctrl: e.ctrlKey, alt: e.altKey, super: e.metaKey};
-  const text = (e.key.length === 1 && !e.ctrlKey && !e.metaKey) ? e.key : '';
-  if (e.type === 'keydown') { state.lastKeyAt = Date.now(); clearAlert(state.current.session, state.current.block); }
-  send({t: 'key', key: K.keyObject(K.snake(e.code), mods, e.type === 'keyup' ? 'release' : (e.repeat ? 'repeat' : 'press'), text, e.key)});
+  const action = e.type === 'keyup' ? 'release' : (e.repeat ? 'repeat' : 'press');
+  const isModifier = ['Alt', 'AltGraph', 'Control', 'Meta', 'Shift'].includes(e.key);
+  let chord = previous;
+  if (!chord) {
+    const useVirtual = action === 'press' && !isModifier && (virtual.ctrl || virtual.alt || virtual.shift);
+    const mods = useVirtual ? K.mergeKeyMods(deviceMods, virtual).mods : deviceMods;
+    let text = Array.from(e.key).length === 1 && e.key.codePointAt(0) >= 32 && e.key.codePointAt(0) !== 127 ? e.key : '';
+    // Control can hide the printable key or combine with an Option-translated glyph.
+    // Use the physical ASCII key if Safari did not supply a usable layout character.
+    if (e.ctrlKey && (!text || (e.altKey && !/^[\x20-\x7e]$/.test(text)))) text = K.keyText(key, e.shiftKey);
+    if (useVirtual) {
+      const typed = virtual.shift && !e.shiftKey && text ? (K.keyText(K.keyFromText(text), true) || text.toUpperCase()) : text;
+      chord = K.syntheticKey(key, mods, typed);
+      virtualChords.set(key, chord);
+      markHeldChordsUsed(); clearLatched();
+    } else chord = K.keyObject(key, mods, action, mods.super ? '' : text, e.key);
+  }
+  if (action !== 'release') { state.lastKeyAt = Date.now(); clearAlert(state.current.session, state.current.block); }
+  send({t: 'key', key: {...chord, action}});
   e.preventDefault();
   return false;
 });
@@ -2208,7 +2249,7 @@ function openBlock(session, block, restoring, fromAlert) {
   if (existingAlert && (existingAlert.kind === 'bell' || existingAlert.kind === 'notify')) state.alerts.delete(K.alertKey(session, block));
   forgetPaste(); copyPendingView = null;
   dropForeignUploads();
-  term.reset(); clearLatched(); softReset();
+  term.reset(); virtualChords.clear(); clearLatched(); softReset();
   send({t: 'open', session, block});
   // On a wide screen typing goes to the terminal at once (on a phone this would pop up the keyboard):
   // what is typed right after a switch reaches the terminal just opened, as the bridge keeps the order.

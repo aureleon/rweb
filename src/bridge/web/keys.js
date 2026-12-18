@@ -22,43 +22,50 @@
     return Object.hasOwn(NAMED_CODEPOINTS, key) ? NAMED_CODEPOINTS[key] : 0;
   }
 
+  const SHIFTED_KEYS = '1234567890-=[]\\;\',./`';
+  const SHIFTED_CHARS = '!@#$%^&*()_+{}|:"<>?~';
+  function keyText(key, shift) {
+    const cp = keyUnshiftedCodepoint(key);
+    if (!cp) return '';
+    const text = String.fromCodePoint(cp);
+    const index = SHIFTED_KEYS.indexOf(text);
+    return shift ? (index < 0 ? text.toUpperCase() : SHIFTED_CHARS[index]) : text;
+  }
+
+  // Soft keyboards supply committed characters without a physical key code. Only infer a
+  // key for known ASCII characters. Keep other characters on the text-input path.
+  function keyFromText(text) {
+    if (text.length !== 1) return '';
+    if (/^[a-z]$/i.test(text)) return 'key_' + text.toLowerCase();
+    const shifted = SHIFTED_CHARS.indexOf(text);
+    const base = shifted < 0 ? text : SHIFTED_KEYS[shifted];
+    if (/^[0-9]$/.test(base)) return 'digit_' + base;
+    const cp = base.codePointAt(0);
+    return Object.keys(NAMED_CODEPOINTS).find(key => NAMED_CODEPOINTS[key] === cp) || '';
+  }
+
   // The `key` object of Rex's `client.key`.
   function keyObject(key, mods, action, text, logicalKey) {
     const t = text || '';
     // Ctrl can suppress text without changing the layout-specific KeyboardEvent.key.
+    // Option can translate it (for example j to ∆). Keep that text and send the base separately.
     const logical = logicalKey && Array.from(logicalKey).length === 1 && logicalKey.codePointAt(0) >= 32;
-    const base = logical && !mods?.shift ? logicalKey.toLowerCase().codePointAt(0) : keyUnshiftedCodepoint(key);
+    const physical = keyUnshiftedCodepoint(key);
+    const fallback = mods?.shift && physical ? physical : t ? t.toLowerCase().codePointAt(0) : physical;
+    const optionTranslation = mods?.alt && !/^[\x20-\x7e]$/.test(logicalKey || '');
+    const base = optionTranslation && physical ? physical
+      : logical && (!mods?.shift || /^\p{L}$/u.test(logicalKey)) ? logicalKey.toLowerCase().codePointAt(0) : fallback;
     return {
       key, mods: modsString(mods || {}), consumed_mods: (t && mods && mods.shift) ? 'shift' : '', text: t,
-      unshifted_codepoint: t ? t.toLowerCase().codePointAt(0) : base, composing: false, action: action || 'press',
+      unshifted_codepoint: base, composing: false, action: action || 'press',
     };
   }
 
-  // Text typed on a soft keyboard with Ctrl latched: Ctrl+A..Z -> 0x01..0x1a, and the usual few more.
-  function ctrlText(ch) {
-    if (ch.length !== 1) return null;
-    const c = ch.toUpperCase().charCodeAt(0);
-    if (c >= 65 && c <= 90) return String.fromCharCode(c - 64);
-    if (ch === ' ' || ch === '@') return '\x00';
-    if (ch === '[') return '\x1b';
-    if (ch === '\\') return '\x1c';
-    if (ch === ']') return '\x1d';
-    if (ch === '^') return '\x1e';
-    if (ch === '_') return '\x1f';
-    if (ch === '?') return '\x7f';
-    return null;
-  }
-
-  // Apply latched modifiers to soft-keyboard text. Returns the bytes to send. Anything that is not
-  // a single character (a pasted word, a composition) goes through unchanged: a latched Ctrl is
-  // for the next key press, not for a sentence.
-  function applyLatched(latched, text) {
-    if (!latched || text.length !== 1 && !(text.codePointAt(0) > 0xffff && text.length === 2)) return {text, used: false};
-    let out = text, used = false;
-    if (latched.shift && /[a-z]/.test(out)) { out = out.toUpperCase(); used = true; }
-    if (latched.ctrl) { const c = ctrlText(out); if (c !== null) { out = c; used = true; } }
-    if (latched.alt) { out = '\x1b' + out; used = true; }
-    return {text: out, used};
+  // Rex uses printable text to encode some Ctrl combinations in legacy mode, even
+  // though it suppresses associated text for them in enhanced keyboard modes.
+  function syntheticKey(key, mods, text = keyText(key, mods.shift)) {
+    const event = keyObject(key, mods, 'press', '');
+    return {...event, text: mods.super ? '' : text, consumed_mods: text && mods.shift && !mods.super ? 'shift' : ''};
   }
 
   // Touch tap-vs-scroll threshold on the key bar (CSS px) and modifier merging across
@@ -1140,7 +1147,7 @@
   }
   function rexZoom(w) { return (w && (w.zoomed || w.tiled_zoomed)) || null; }
 
-  const api = {KEY_TAP_SLOP, isKeyTap, mergeKeyMods, REX_THEMES, THEME_MODES, THEME_LABELS, normalizeThemeMode, nextThemeMode, parseHexRgb, deriveRexChrome, ALERT_COOLDOWN_MS, cleanAlertText, alertKey, detailLabel, alertSummary, alertCooldownOk, pageTitle, shouldFireAlert, isWinPath, isRootPath, joinPath, parentOf, shortDirPath, shortPwd, isJumpPath, linkStep, LINK_START, waitText, looksLikeRweb, tokenModeFrom, tokenModeFromPath, sameTerm, keepTurning, LOGO_IDLE_MS, holdView, stillView, aboutTerm, openRefusal, openRetryDelay, OPEN_RETRY_MAX_MS, partitionUploads, uploadOnSocketClose, uploadPutOutcome, snake, modsString, keyObject, ctrlText, applyLatched, editsBetween, editBytes, lastLines, tapLine, selectedRange, selectedText, ROW_MAIN, ROW_MORE, clampFont, fitScale, stripReplies, dragMode, dragRows, scrollKeys, cleanPaste, isPasteInput, commitIsPaste, COMMIT_TYPE_MAX, clipboardImageName, utf8Length, pasteRefusal, PASTE_MAX_BYTES, MESSAGE_MAX_BYTES, pastePreview, PREVIEW_MAX_CHARS, cleanClip, copyView, COPY_MAX_LINES, pickTerm, debugOn, updateVersion, pageVersion, releaseUrl, FONT_MIN, FONT_MAX, FONT_DEFAULT, VIEW_SETTINGS, VIEW_LABELS, PHONE_MAX_SHORT, NARROW_MAX, normalizeViewSetting, nextViewSetting, viewMode, viewLayout, listOpenAtStart, phoneTabs, tabOf, matchesFilter, hostLabel, swipeDir, SWIPE_MIN, SWIPE_EDGE, SWIPE_MAX_MS, joyDir, joyInterval, joyCount, JOY_DEAD, JOY_DELAY_MS, JOY_UPDOWN_MS, JOY_LEFTRIGHT_MS, LEGIBLE_PX, MAX_LIVE_PANES, SPLIT_HEADER_PX, LAYOUT_SETTINGS, normalizeLayoutSetting, windowOf, splitPanes, floatingLayers, fontFor, paneBox, splitDecision, paneToward, rexZoom, phoneTermStep, splitSideRects, splitSides, borderBox, dragRatio, windowGrid, paneRects, paneSizeRequests, dropZone, dropHighlightBox, tabReorderTarget, LAYER_MIN_SPAN, clampLayerBounds, moveLayerBounds, resizeLayerBounds, FOLLOW_TYPING_GUARD_MS, sessionFocusedBlock, followFocusDecision};
+  const api = {KEY_TAP_SLOP, isKeyTap, mergeKeyMods, REX_THEMES, THEME_MODES, THEME_LABELS, normalizeThemeMode, nextThemeMode, parseHexRgb, deriveRexChrome, ALERT_COOLDOWN_MS, cleanAlertText, alertKey, detailLabel, alertSummary, alertCooldownOk, pageTitle, shouldFireAlert, isWinPath, isRootPath, joinPath, parentOf, shortDirPath, shortPwd, isJumpPath, linkStep, LINK_START, waitText, looksLikeRweb, tokenModeFrom, tokenModeFromPath, sameTerm, keepTurning, LOGO_IDLE_MS, holdView, stillView, aboutTerm, openRefusal, openRetryDelay, OPEN_RETRY_MAX_MS, partitionUploads, uploadOnSocketClose, uploadPutOutcome, snake, modsString, keyObject, keyText, keyFromText, syntheticKey, editsBetween, editBytes, lastLines, tapLine, selectedRange, selectedText, ROW_MAIN, ROW_MORE, clampFont, fitScale, stripReplies, dragMode, dragRows, scrollKeys, cleanPaste, isPasteInput, commitIsPaste, COMMIT_TYPE_MAX, clipboardImageName, utf8Length, pasteRefusal, PASTE_MAX_BYTES, MESSAGE_MAX_BYTES, pastePreview, PREVIEW_MAX_CHARS, cleanClip, copyView, COPY_MAX_LINES, pickTerm, debugOn, updateVersion, pageVersion, releaseUrl, FONT_MIN, FONT_MAX, FONT_DEFAULT, VIEW_SETTINGS, VIEW_LABELS, PHONE_MAX_SHORT, NARROW_MAX, normalizeViewSetting, nextViewSetting, viewMode, viewLayout, listOpenAtStart, phoneTabs, tabOf, matchesFilter, hostLabel, swipeDir, SWIPE_MIN, SWIPE_EDGE, SWIPE_MAX_MS, joyDir, joyInterval, joyCount, JOY_DEAD, JOY_DELAY_MS, JOY_UPDOWN_MS, JOY_LEFTRIGHT_MS, LEGIBLE_PX, MAX_LIVE_PANES, SPLIT_HEADER_PX, LAYOUT_SETTINGS, normalizeLayoutSetting, windowOf, splitPanes, floatingLayers, fontFor, paneBox, splitDecision, paneToward, rexZoom, phoneTermStep, splitSideRects, splitSides, borderBox, dragRatio, windowGrid, paneRects, paneSizeRequests, dropZone, dropHighlightBox, tabReorderTarget, LAYER_MIN_SPAN, clampLayerBounds, moveLayerBounds, resizeLayerBounds, FOLLOW_TYPING_GUARD_MS, sessionFocusedBlock, followFocusDecision};
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.RwebKeys = api;
 })(typeof window !== 'undefined' ? window : globalThis);

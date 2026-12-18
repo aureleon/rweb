@@ -26,7 +26,7 @@ owner's machines, tailnet, accounts or private repositories goes here (AGENTS.md
 
 ## Handoff
 
-This workspace review checkpoint covers “Use pane names for unnamed Rex windows”. The workspace, layout, and focus tests passed in Chromium and WebKit. One Chromium-only zoom test was skipped in WebKit.
+This terminal controls review checkpoint covers “Fix mobile modifier key input”.
 
 **2026-12-16.** The README links to [rterm](https://github.com/lexlapax/rterm), an independent
 Android project. This documentation change on `wt/rterm-sibling` changes no protocol or runtime.
