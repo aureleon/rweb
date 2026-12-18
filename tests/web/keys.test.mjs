@@ -26,33 +26,47 @@ test('key objects carry what client.key needs', () => {
   assert.equal(K.keyObject('enter', {ctrl: true}, 'press', '').unshifted_codepoint, 0);
   assert.equal(K.keyObject(K.snake('BracketLeft'), {ctrl: true}, 'press', '').unshifted_codepoint, 91);
   assert.equal(K.keyObject('key_q', {ctrl: true}, 'press', '', 'a').unshifted_codepoint, 97);
+  assert.equal(K.keyObject('key_q', {ctrl: true, shift: true}, 'press', 'A', 'A').unshifted_codepoint, 97);
+  assert.equal(K.keyObject('key_q', {alt: true}, 'press', 'a', 'a').unshifted_codepoint, 97);
   const s = K.keyObject('key_a', {shift: true}, 'press', 'A');
   assert.equal(s.consumed_mods, 'shift');
   assert.equal(s.unshifted_codepoint, 97);
 });
 
-test('Ctrl turns letters into control characters', () => {
-  assert.equal(K.ctrlText('c'), '\x03');
-  assert.equal(K.ctrlText('C'), '\x03');
-  assert.equal(K.ctrlText('a'), '\x01');
-  assert.equal(K.ctrlText('z'), '\x1a');
-  assert.equal(K.ctrlText('['), '\x1b');
-  assert.equal(K.ctrlText('?'), '\x7f');
-  assert.equal(K.ctrlText('1'), null);
-  assert.equal(K.ctrlText('ab'), null);
+test('Option text and the base key are separate fields', () => {
+  const option = K.keyObject('key_j', {alt: true}, 'press', '∆', '∆');
+  assert.equal(option.text, '∆');
+  assert.equal(option.unshifted_codepoint, 106);
+  const chord = K.keyObject('key_j', {ctrl: true, alt: true}, 'release', 'j', '∆');
+  assert.equal(chord.text, 'j');
+  assert.equal(chord.mods, 'ctrl+alt');
+  assert.equal(chord.unshifted_codepoint, 106);
 });
 
-test('latched modifiers apply to one soft-keyboard character, not to words', () => {
-  assert.deepEqual(K.applyLatched({ctrl: true}, 'd'), {text: '\x04', used: true});
-  assert.deepEqual(K.applyLatched({alt: true}, 'f'), {text: '\x1bf', used: true});
-  assert.deepEqual(K.applyLatched({shift: true}, 'q'), {text: 'Q', used: true});
-  assert.deepEqual(K.applyLatched({ctrl: true, alt: true}, 'b'), {text: '\x1b\x02', used: true});
-  // A word (a composition or a paste) is not a key press: it goes through and the latch stays.
-  assert.deepEqual(K.applyLatched({ctrl: true}, 'hello'), {text: 'hello', used: false});
-  // Ctrl with a character that has no control form leaves it alone and keeps the latch.
-  assert.deepEqual(K.applyLatched({ctrl: true}, '5'), {text: '5', used: false});
-  assert.deepEqual(K.applyLatched(null, 'x'), {text: 'x', used: false});
-  assert.deepEqual(K.applyLatched({}, 'x'), {text: 'x', used: false});
+test('a key and Shift select printable ASCII text for a synthetic keypress', () => {
+  assert.equal(K.keyText('key_j', true), 'J');
+  assert.equal(K.keyText('digit_1', true), '!');
+  assert.equal(K.keyText('bracket_left', true), '{');
+  assert.equal(K.keyText('backslash', true), '|');
+  assert.equal(K.keyText('enter', true), '');
+  assert.equal(K.keyFromText('J'), 'key_j');
+  assert.equal(K.keyFromText('!'), 'digit_1');
+  assert.equal(K.keyFromText('{'), 'bracket_left');
+  assert.equal(K.keyFromText('∆'), '');
+  assert.equal(K.keyFromText('hi'), '');
+});
+
+test('synthetic chords supply Rex legacy key text alongside the physical key', () => {
+  assert.deepEqual(K.syntheticKey('key_i', {ctrl: true}), {
+    key: 'key_i', mods: 'ctrl', consumed_mods: '', text: 'i', unshifted_codepoint: 105, composing: false, action: 'press',
+  });
+  const punctuation = K.syntheticKey('digit_1', {ctrl: true, shift: true});
+  assert.equal(punctuation.text, '!');
+  assert.equal(punctuation.unshifted_codepoint, 49);
+  assert.equal(punctuation.consumed_mods, 'shift');
+  assert.equal(K.keyObject('digit_1', {shift: true}, 'press', '!', '!').unshifted_codepoint, 49);
+  assert.equal(K.syntheticKey('key_j', {super: true, shift: true}).text, '');
+  assert.equal(K.syntheticKey('arrow_up', {ctrl: true}).text, '');
 });
 
 test('the key rows are what the owner asked for, and every entry is usable', () => {
