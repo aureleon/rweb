@@ -72,9 +72,10 @@ class SessionGroupsTest(unittest.TestCase):
         expect(self.loc('#tabs [aria-current=true]')).to_have_text('Build')
         expect(group.locator('.label[aria-current=true]')).to_have_text('Build')
         active = group.locator('.block.current')
-        expect(active).to_have_css('background-color', 'rgba(0, 0, 0, 0)')
         button = active.locator('.label')
-        expect(button).not_to_have_css('background-color', 'rgba(0, 0, 0, 0)')
+        # The highlight is the row itself, so it paints under the rename/close buttons too.
+        expect(active).not_to_have_css('background-color', 'rgba(0, 0, 0, 0)')
+        expect(button).to_have_css('background-color', 'rgba(0, 0, 0, 0)')
         highlight = button.bounding_box()
         dot = button.locator('.sdot').bounding_box()
         end = highlight['x'] + highlight['width']
@@ -83,6 +84,9 @@ class SessionGroupsTest(unittest.TestCase):
         self.assertLessEqual(end, bounds['x'] + bounds['width'])
         expect(self.loc('#list-edit')).to_be_hidden()
         actions = group.get_by_role('group', name='Actions for Workbench › Editor', exact=True)
+        abox = actions.bounding_box()
+        self.assertGreaterEqual(abox['x'], bounds['x'])
+        self.assertLessEqual(abox['x'] + abox['width'], bounds['x'] + bounds['width'] + 1)
         rename = actions.get_by_role('button', name='Rename', exact=True)
         rename.focus()
         expect(actions).to_have_css('opacity', '1')
