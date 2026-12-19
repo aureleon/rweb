@@ -416,9 +416,12 @@ button.icon { width: 32px; height: 32px; min-width: 32px; padding: 0; border: 1p
 .terminal-host { font-weight: 450; }
 .terminal-host:not(:empty):has(+ :not(:empty))::after { content: ' / '; white-space: pre; }
 #crumb-main { font-size: clamp(17px, 1.6vw, 22px); line-height: 1.15; letter-spacing: -.035em; }
+/* Status is the pane region's business (the tab chips carry it), not the header title's. */
+#crumb-status { display: none; }
 #crumb-details { margin-top: 3px; line-height: 1.35; display: flex; align-items: baseline; gap: 8px; }
-#crumb-meta { display: flex; align-items: baseline; gap: 8px; min-width: 0; max-width: 50%; padding-inline-start: 8px; border-inline-start: 1px solid var(--line); }
-#crumb-meta:not(:has(> :not(:empty))) { display: none; }
+/* The crumb subtitle carries the session name only. Status text, program and ports stay with
+   the pane manager's tab row instead of widening the header. */
+#crumb-meta { display: none; }
 #menu svg { display: block; margin: auto; }
 #menu .back-icon { display: none; }
 #crumb-sub {
@@ -437,10 +440,6 @@ button.icon { width: 32px; height: 32px; min-width: 32px; padding: 0; border: 1p
 #crumb-logo { width: 18px; height: 18px; }
 /* Hide the duplicate brand icon in the top bar while the docked list shows it. */
 :root:not([data-overlay]) #shell:has(#list.open) #crumb-home { display: none; }
-@media (prefers-reduced-motion: no-preference) {
-  #crumb-logo.turning, #list-logo.turning { animation: logo-turn 2.4s linear infinite; }
-  @keyframes logo-turn { to { transform: rotate(360deg); } }
-}
 
 #ports {
   max-width: 22ch; overflow-x: auto; white-space: nowrap; scrollbar-width: thin;

@@ -29,19 +29,17 @@ class HeaderTest(layout_test.WorkspaceFixture):
         # The crumb title is the workspace host; the pane name lives in the tab row.
         expect(self.loc('#crumb-pane')).to_have_text('rweb')
         expect(self.loc('#crumb-details .terminal-context')).to_have_attribute('title', f'rweb / {session}')
-        expect(self.loc('#crumb-sub')).to_contain_text('Compiling 25% · /work/src')
+        # The subtitle line carries the session name only; the status/ports meta row is hidden.
+        expect(self.loc('#crumb-details .terminal-context')).to_have_text(session)
+        expect(self.loc('#crumb-meta')).to_be_hidden()
         expect(self.loc('#crumb-sub .sdot')).to_have_count(0)
+        # Status belongs to the pane region (the tab chips), never beside the title.
         self.sockets[0].send(json.dumps({'t': 'attention', 'items': [], 'pending': True}))
-        expect(self.loc('#crumb-status')).to_have_accessible_name('Working')
+        expect(self.loc('#crumb-status')).to_be_hidden()
         self.sockets[0].send(json.dumps({'t': 'attention', 'items': [], 'statuses': []}))
         expect(self.loc('#crumb-status')).to_be_hidden()
         expect(self.loc('#tabs [aria-current=true]')).to_have_accessible_name(pane)
-        ports = self.loc('#ports')
-        expect(ports).to_contain_text(':8099')
-        self.assertTrue(ports.evaluate('p => p.clientWidth > 0 && p.scrollWidth > p.clientWidth'))
-        ports.focus()
-        ports.press('ArrowRight')
-        self.page.wait_for_function("document.getElementById('ports').scrollLeft > 0")
+        expect(self.loc('#ports')).to_be_hidden()
         expect(self.loc('#more')).to_have_text('Tools')
         expect(self.loc('#tab-menu')).to_have_text('Manage pane')
         for selector in ['#crumb-main', '#crumb-details .terminal-context', '#more', '#tab-menu', '#tabs [aria-current=true]']:
@@ -59,8 +57,6 @@ class HeaderTest(layout_test.WorkspaceFixture):
         active = self.loc('#tabs [aria-current=true]').bounding_box()
         self.assertGreaterEqual(active['x'], strip['x'] - 1)
         self.assertLessEqual(active['x'] + active['width'], strip['x'] + strip['width'] + 1)
-        self.assertLessEqual(ports.bounding_box()['y'] + ports.bounding_box()['height'],
-                             self.loc('#tabrow').bounding_box()['y'])
 
     def test_compact_desktop(self):
         self.check_header('desktop', 520)
@@ -68,22 +64,17 @@ class HeaderTest(layout_test.WorkspaceFixture):
     def test_docked_tablet(self):
         self.check_header('tablet', 740)
 
-    def test_wide_terminal_header_uses_the_active_pane_status(self):
+    def test_wide_terminal_header_keeps_status_out_of_the_title(self):
         self.start('desktop', 1280, 800)
         self.loc('#tree').get_by_role('button', name='Watcher', exact=True).click()
         expect(self.loc('#crumb-pane')).to_have_text('rweb')
         status = self.loc('#crumb-pane + #crumb-status')
-        expect(status).to_have_accessible_name('Working')
+        expect(status).to_be_hidden()  # the tab chips carry status now
         expect(self.loc('#dot')).to_be_hidden()
-        name_box, status_box = self.loc('#crumb-pane').bounding_box(), status.bounding_box()
-        self.assertAlmostEqual(status_box['x'] - name_box['x'] - name_box['width'], 6, delta=1)
-        self.assertAlmostEqual(status_box['y'] + status_box['height'] / 2,
-                               name_box['y'] + name_box['height'] / 2, delta=1)
         self.loc('#tabs').get_by_role('button', name='Build', exact=True).click()
         expect(self.loc('#crumb-pane')).to_have_text('rweb')
-        expect(status).to_have_accessible_name('Passed')
-        self.sockets[0].send(json.dumps({'t': 'rex', 'up': False}))
         expect(status).to_be_hidden()
+        self.sockets[0].send(json.dumps({'t': 'rex', 'up': False}))
         expect(self.loc('#dot')).to_be_visible()
         expect(self.loc('#banner')).to_contain_text('Rex is not reachable')
 
