@@ -48,7 +48,7 @@ class HostsTest(fixture.WorkspaceFixture):
         expect(self.loc('#new-session')).to_be_disabled()
         self.choose('builder')
         self.remote.get_by_role('button', name='Editor', exact=True).click()
-        expect(self.loc('#crumb-host')).to_have_text('builder')
+        expect(self.loc('#crumb-pane')).to_have_text('builder')
         expect(self.remote.locator('[aria-current=true]')).to_have_text('Editor')
         expect(self.local.locator('[aria-current=true]')).to_have_count(0)
         expect(self.loc('.pview .rweb-wterm')).to_contain_text('All tests passed')
@@ -81,7 +81,7 @@ class HostsTest(fixture.WorkspaceFixture):
         ])
         expect(self.loc('#crumb-term')).to_have_text('Editor')
         self.choose('studio')
-        expect(self.loc('#crumb-host')).to_have_text('builder')  # Browsing does not retarget input.
+        expect(self.loc('#crumb-pane')).to_have_text('builder')  # Browsing does not retarget input.
         expect(self.loc('#host-picker')).to_be_focused()
         self.loc('#list-search').fill('builder Workbench Editor')
         expect(self.loc('#tree .block .label')).to_have_text(['Editor'])
@@ -118,7 +118,7 @@ class HostsTest(fixture.WorkspaceFixture):
     def test_first_session_on_empty_browsed_host(self):
         self.hosts('desktop')
         self.choose('sandbox')
-        expect(self.loc('#crumb-host')).to_have_text('sandbox')
+        expect(self.loc('#crumb-pane')).to_have_text('sandbox')
         self.loc('#empty-create').click()
         self.loc('#dlg-ok').click()
         self.page.wait_for_function('rweb.state.firstCreate !== null')
@@ -143,13 +143,13 @@ class HostsTest(fixture.WorkspaceFixture):
         expect(self.loc('#new-session')).to_be_disabled()
         self.choose('studio')
         self.local.get_by_role('button', name='shell', exact=True).click()
-        expect(self.loc('#crumb-host')).to_have_text('studio')
+        expect(self.loc('#crumb-pane')).to_have_text('studio')
         self.assertFalse(any(m['t'] == 'new_session' for m in self.main_sent))
 
     def check_invalid_close(self, offline):
         self.hosts('desktop')
         self.local.get_by_role('button', name='Editor', exact=True).click()
-        expect(self.loc('#crumb-host')).to_have_text('studio')
+        expect(self.loc('#crumb-pane')).to_have_text('studio')
         self.choose('builder')
         self.remote.get_by_role('button', name='Build', exact=True).hover()
         actions = self.remote.get_by_role('group', name='Actions for builder › Workbench › Build', exact=True)
@@ -306,7 +306,7 @@ class HostsTest(fixture.WorkspaceFixture):
         expect(dialog.get_by_role('status')).to_have_text('Host updated.')
         expect(dialog.get_by_role('button', name='Edit compiler')).to_be_focused()
         expect(dialog.get_by_role('button', name='Add host')).to_be_enabled()
-        expect(self.loc('#crumb-host')).to_have_text('compiler')
+        expect(self.loc('#crumb-pane')).to_have_text('compiler')
         expect(self.loc('#term')).to_contain_text('git status')
 
     def test_edit_saved_host_phone_recovers_from_errors_and_replaces_endpoint(self):
@@ -374,7 +374,7 @@ class HostsTest(fixture.WorkspaceFixture):
         self.loc('#list-search').fill('builder Editor')
         expect(self.loc('#tree [data-host=startup-id]')).to_have_accessible_name('Host builder')
         self.loc('#tree').get_by_role('button', name='Editor', exact=True).click()
-        expect(self.loc('#crumb-host')).to_have_text('builder')
+        expect(self.loc('#crumb-pane')).to_have_text('builder')
         expect(self.loc('#term')).to_contain_text('git status')
         self.open_host_manager()
         remove = dialog.get_by_role('button', name='Remove builder')

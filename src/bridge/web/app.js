@@ -757,7 +757,7 @@ function renderHost() {
   const host = hostName();
   const info = currentInfo();
   $('list-title').textContent = host;
-  $('crumb-host').textContent = host;
+  // The desktop crumb's title carries the host now; the subtitle carries the session.
   $('ph-host').textContent = info ? host : '';
   $('crumb-details').querySelector('.terminal-context').title = info ? `${host} / ${info.s.label}` : host;
 }
@@ -1335,8 +1335,10 @@ function pollInfo() {
 function renderCrumb() {
   renderHost();
   const info = currentInfo();
-  $('crumb-pane').textContent = info?.b.label || 'Sessions';
-  $('crumb-pane').title = info?.b.label || '';
+  // Title = the workspace host; the session name goes in the subtitle. Panes and windows stay
+  // the pane manager's business (the tab row below the crumb).
+  $('crumb-pane').textContent = hostName();
+  $('crumb-pane').title = hostName();
   $('crumb-session').textContent = info?.s.label || '';
   renderHeaderStatus(info);
   const tabs = $('tabs'), focused = tabs.contains(document.activeElement) && document.activeElement.dataset.block;

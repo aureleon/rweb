@@ -26,7 +26,8 @@ class HeaderTest(layout_test.WorkspaceFixture):
                                          'program': pane, 'pwd': '/work/src',
                                          'ports': list(range(8000, 8100))}))
         expect(self.loc('#crumb-session')).to_have_text(session)
-        expect(self.loc('#crumb-pane')).to_have_text(pane)
+        # The crumb title is the workspace host; the pane name lives in the tab row.
+        expect(self.loc('#crumb-pane')).to_have_text('rweb')
         expect(self.loc('#crumb-details .terminal-context')).to_have_attribute('title', f'rweb / {session}')
         expect(self.loc('#crumb-sub')).to_contain_text('Compiling 25% · /work/src')
         expect(self.loc('#crumb-sub .sdot')).to_have_count(0)
@@ -70,7 +71,7 @@ class HeaderTest(layout_test.WorkspaceFixture):
     def test_wide_terminal_header_uses_the_active_pane_status(self):
         self.start('desktop', 1280, 800)
         self.loc('#tree').get_by_role('button', name='Watcher', exact=True).click()
-        expect(self.loc('#crumb-pane')).to_have_text('Watcher')
+        expect(self.loc('#crumb-pane')).to_have_text('rweb')
         status = self.loc('#crumb-pane + #crumb-status')
         expect(status).to_have_accessible_name('Working')
         expect(self.loc('#dot')).to_be_hidden()
@@ -79,7 +80,7 @@ class HeaderTest(layout_test.WorkspaceFixture):
         self.assertAlmostEqual(status_box['y'] + status_box['height'] / 2,
                                name_box['y'] + name_box['height'] / 2, delta=1)
         self.loc('#tabs').get_by_role('button', name='Build', exact=True).click()
-        expect(self.loc('#crumb-pane')).to_have_text('Build')
+        expect(self.loc('#crumb-pane')).to_have_text('rweb')
         expect(status).to_have_accessible_name('Passed')
         self.sockets[0].send(json.dumps({'t': 'rex', 'up': False}))
         expect(status).to_be_hidden()

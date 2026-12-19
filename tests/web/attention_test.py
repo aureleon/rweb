@@ -83,14 +83,14 @@ class AttentionTest(WorkspaceFixture):
 
     def test_host_alias_and_folded_counts(self):
         self.start('desktop', 1360, 900)
-        expect(self.loc('#crumb-host')).to_have_text('rweb')
+        expect(self.loc('#crumb-pane')).to_have_text('rweb')
         self.loc('#list-settings').click()
         alias = self.loc('#setting-host'); alias.fill('Build host'); alias.press('Tab')
         self.loc('#settings-done').click()
         expect(self.page).to_have_title(re.compile('Build host$'))
         self.loc('#tree [data-fold="s2"]').click()
         expect(self.loc('#tree .session-status')).to_have_text('1 failed')
-        self.page.reload(); expect(self.loc('#crumb-host')).to_have_text('Build host')
+        self.page.reload(); expect(self.loc('#crumb-pane')).to_have_text('Build host')
 
 
 if __name__ == '__main__':
