@@ -157,8 +157,10 @@ class WorkspaceFixture(unittest.TestCase):
             expect(self.loc('#term')).to_have_class(re.compile('rweb-wterm'))
         brand, search, tree = (self.loc('#' + id_).bounding_box()
                                for id_ in ('list-brand', 'list-search', 'tree'))
-        self.assertLessEqual(brand['y'] + brand['height'], search['y'], 'Search above brand')
-        self.assertLessEqual(search['y'] + search['height'], tree['y'], 'Search below tree')
+        # The identity row (brand or host picker, plus New session) tops the sidebar; the
+        # search bar sits under it, above the tree.
+        self.assertLessEqual(brand['y'] + brand['height'], search['y'], 'Brand above search')
+        self.assertLessEqual(search['y'] + search['height'], tree['y'], 'Search above tree')
         expect(self.loc('#new-session')).to_have_accessible_name('New session')
         self.assertIn('New session', self.loc('#new-session').inner_text())
 
