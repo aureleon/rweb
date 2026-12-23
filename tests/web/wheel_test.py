@@ -62,6 +62,27 @@ class WheelTest(layout_test.WorkspaceFixture):
     def test_xterm_wheel_moves_history(self):
         self.check_history_scrolling(xterm=True)
 
+    def test_wheel_stream_to_a_tracking_program_accumulates(self):
+        # A trackpad sends wheel as many tiny deltas; a program with the mouse asked for used to get
+        # one report per event and fly. The stream accumulates into whole rows at the wheel setting.
+        with patch.dict(layout_test.OUTPUT, b2=b'\x1b[?1049h\x1b[?1000h\x1b[?1006hMouse tracking'):
+            self.start('desktop', 1200, 800)
+            self.loc('#tree').get_by_role('button', name='Build', exact=True).click()
+            expect(self.loc('#term')).to_contain_text('Mouse tracking')
+            self.loc('#term').hover(position={'x': 60, 'y': 60})
+            ups = lambda: len(re.findall(r'\x1b\[<64;', ''.join(m['d'] for m in self.main_sent if m['t'] == 'in')))
+            for _ in range(30):
+                self.page.mouse.wheel(0, -12)
+            self.page.evaluate('() => new Promise(requestAnimationFrame)')
+            streamed = ups()
+            self.assertGreater(streamed, 0)
+            # 30 events totalling ~360 px: whole rows at slow sensitivity, not 30 reports.
+            self.assertLessEqual(streamed, 12)
+            self.page.mouse.wheel(0, -300)
+            self.page.evaluate('() => new Promise(requestAnimationFrame)')
+            self.assertGreaterEqual(ups() - streamed, 1)
+            self.assertLessEqual(ups() - streamed, 12)
+
     def test_wheel_preserves_mouse_reporting(self):
         for xterm in (False, True):
             with self.subTest(xterm=xterm), patch.dict(layout_test.OUTPUT, b2=b'\x1b[?1049h\x1b[?1000h\x1b[?1006hMouse tracking'):
@@ -77,3 +98,6 @@ class WheelTest(layout_test.WorkspaceFixture):
                     self.page.keyboard.up('Alt')
                 reports = ''.join(m['d'] for m in self.main_sent if m['t'] == 'in')
                 self.assertRegex(reports, r'\x1b\[<72;\d+;\d+M')  # Wheel up (64) with Alt (8).
+
+if __name__ == "__main__":
+    unittest.main()

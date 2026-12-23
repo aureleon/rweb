@@ -95,6 +95,43 @@ window.makeWtermTerminal = async function (host, {fontSize, wheelSensitivity}) {
       // Some browsers round scrollTop to whole pixels. Carry the difference to the next tick.
       remainder = target - lastTop;
     }, {passive: false});
+
+    // A trackpad sends wheel scrolling as a stream of tiny deltas, and wterm turns every event it
+    // sees into one report for a mouse-tracking program: a flick would scroll dozens of lines while
+    // the history above scrolls at the setting's pace. Accumulate the stream into whole rows at the
+    // same sensitivity and hand wterm one wheel event per row, like a touch drag does; one report
+    // batch leaves per gesture tick, not per event.
+    let rows = 0;
+    const flush = (clientX, clientY) => {
+      const whole = Math.trunc(rows);
+      if (!whole) return;
+      rows -= whole;
+      const m = cell(), rh = (m && m.rowHeight) || 17;
+      const send = handlers.data;
+      let reports = '';
+      handlers.data = d => { reports += d; };
+      try {
+        for (let i = 0; i < Math.min(Math.abs(whole), 100); i++)
+          host.dispatchEvent(new WheelEvent('wheel', {deltaY: whole > 0 ? -rh : rh, deltaMode: 0, clientX, clientY, bubbles: true, cancelable: true}));
+      } finally { handlers.data = send; }
+      if (reports) send(reports);
+    };
+    document.addEventListener('wheel', ev => {
+      if (!ev.isTrusted || !ev.cancelable || ev.defaultPrevented) return;
+      if (ev.ctrlKey || ev.altKey || ev.metaKey || ev.shiftKey) return;   // modifiers stay wterm's
+      const b = wt.bridge;
+      if (!b || !b.mouseTracking()) return;                               // no program mouse: native scroll above
+      if (!ev.deltaY || Math.abs(ev.deltaX) > Math.abs(ev.deltaY)) return;
+      const f = host.scrollHeight - host.clientHeight;
+      if (f > 0 && f - host.scrollTop > 3) return;                        // wterm claims these itself
+      const m = cell(), rh = (m && m.rowHeight) || 17;
+      const unit = ev.deltaMode === WheelEvent.DOM_DELTA_LINE ? rh
+        : ev.deltaMode === WheelEvent.DOM_DELTA_PAGE ? host.clientHeight : 1;
+      rows += -ev.deltaY * unit * wheelSensitivity() / rh;
+      ev.preventDefault();
+      ev.stopPropagation();
+      flush(ev.clientX, ev.clientY);
+    }, {capture: true, passive: false});
   }
 
   const theme = {base: null, cur: null};
