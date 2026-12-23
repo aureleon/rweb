@@ -1658,9 +1658,36 @@ function browsingHost() {
 }
 function pickHost(id) {
   if (!hostById(id)) return;
+  const changed = state.browseHost !== id;
   state.listEditing = false;
   state.browseHost = id; state.firstCreate = null; state.attentionOnly = false; $('list-search').value = '';
-  closePop(); renderAll();
+  closePop();
+  // Switching hosts lands on that host's workspace: the terminal this device last opened
+  // there, or the empty state for that host.
+  if (changed) restoreHostWorkspace(id);
+  renderAll();
+}
+// Per-host memory of the last terminal opened on this device, so a host switch is a workspace
+// switch and not just a sidebar re-scope.
+function lastByHost() { return LS.get('lastByHost', {}) || {}; }
+function rememberHostTerm(host, term) {
+  if (!host || !term) return;
+  const map = lastByHost(); map[host] = term; LS.set('lastByHost', map);
+}
+function restoreHostWorkspace(id) {
+  const host = hostById(id);
+  const home = hostId(state.hosts[0]) || '';
+  const live = state.tree.filter(s => (s.host || home) === id && sessionOnline(s.id) && s.blocks.length);
+  const remembered = lastByHost()[id];
+  const term = remembered && live.some(s => s.id === remembered.session && s.blocks.some(b => b.id === remembered.block))
+    ? remembered : null;
+  if (term) { openBlock(term.session, term.block, false); return; }
+  // A host this device never opened gets the empty state, never the previous host's terminal.
+  if (!state.current && $('pane').hidden) return;
+  const text = host && host.down ? host.name + ' is offline.'
+    : !live.length ? 'No sessions on ' + (host ? host.name : id) + '.'
+    : 'Choose a pane in the sidebar, or search for a terminal by name.';
+  clearView(text);
 }
 $('host-picker').onclick = () => openPop($('host-picker'), pop => {
   const selected = hostId(browsingHost());
@@ -2278,6 +2305,7 @@ function openBlock(session, block, restoring, fromAlert) {
   if (restoring) startRestore(); else stopRestore();
   state.pendingNew = null;
   state.current = {session, block}; state.opened = false; state.openedFromAlert = !!fromAlert; state.exited = null; state.viewGen++; setTabLast(state.current); LS.set('last', state.current);
+  rememberHostTerm(host || hostId(state.hosts[0]) || '', state.current);
   state.info = null; renderInfo();
   const existingAlert = state.alerts.get(K.alertKey(session, block));
   if (existingAlert && (existingAlert.kind === 'bell' || existingAlert.kind === 'notify')) state.alerts.delete(K.alertKey(session, block));

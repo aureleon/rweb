@@ -81,7 +81,11 @@ class HostsTest(fixture.WorkspaceFixture):
         ])
         expect(self.loc('#crumb-term')).to_have_text('Editor')
         self.choose('studio')
-        expect(self.loc('#crumb-pane')).to_have_text('builder')  # Browsing does not retarget input.
+        # Switching hosts leaves the previous host's workspace behind: studio was never
+        # opened on this device, so the empty state prompts instead of keeping builder's pane.
+        expect(self.loc('#crumb-pane')).to_have_text('studio')
+        expect(self.loc('#empty-message')).to_have_text('Choose a pane in the sidebar, or search for a terminal by name.')
+        expect(self.loc('#pane')).to_be_hidden()
         expect(self.loc('#host-picker')).to_be_focused()
         self.loc('#list-search').fill('builder Workbench Editor')
         expect(self.loc('#tree .block .label')).to_have_text(['Editor'])
@@ -431,6 +435,26 @@ class HostsTest(fixture.WorkspaceFixture):
         expect(dialog.get_by_role('button', name='Remove lab')).to_be_disabled()
         expect(dialog.get_by_role('button', name='Edit lab')).to_be_disabled()
         self.assertFalse(any(m['t'].startswith('host_') for m in self.main_sent))
+
+    def test_host_switch_restores_the_last_opened_term(self):
+        self.hosts('desktop')
+        self.choose('builder')
+        self.remote.get_by_role('button', name='Build', exact=True).click()
+        self.choose('studio')
+        self.local.get_by_role('button', name='shell', exact=True).click()
+        expect(self.loc('#crumb-pane')).to_have_text('studio')
+        # Switching back reopens what this device last had open on builder, not studio.
+        self.choose('builder')
+        expect(self.loc('#crumb-pane')).to_have_text('builder')
+        expect(self.remote.locator('[aria-current=true]')).to_have_text('Build')
+        self.choose('studio')
+        expect(self.loc('#crumb-pane')).to_have_text('studio')
+        expect(self.local.locator('[aria-current=true]')).to_have_text('shell')
+        # A host with nothing live falls to the empty state; switching back restores again.
+        self.choose('sandbox')
+        expect(self.loc('#empty-message')).to_have_text('No sessions on sandbox.')
+        self.choose('builder')
+        expect(self.remote.locator('[aria-current=true]')).to_have_text('Build')
 
 if __name__ == '__main__':
     unittest.main()
