@@ -118,6 +118,7 @@ window.makeWtermTerminal = async function (host, {fontSize, wheelSensitivity}) {
     };
     document.addEventListener('wheel', ev => {
       if (!ev.isTrusted || !ev.cancelable || ev.defaultPrevented) return;
+      if (!host.contains(ev.target)) return;   // the dialog and the page around it scroll natively
       if (ev.ctrlKey || ev.altKey || ev.metaKey || ev.shiftKey) return;   // modifiers stay wterm's
       const b = wt.bridge;
       if (!b || !b.mouseTracking()) return;                               // no program mouse: native scroll above

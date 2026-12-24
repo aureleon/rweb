@@ -83,6 +83,35 @@ class WheelTest(layout_test.WorkspaceFixture):
             self.assertGreaterEqual(ups() - streamed, 1)
             self.assertLessEqual(ups() - streamed, 12)
 
+    def test_wheel_over_the_copy_dialog_stays_native(self):
+        # The dialog sits outside the terminal: with a program's mouse asked for, a wheel there must
+        # still scroll the dialog and never become a report (a trackpad flick used to be swallowed).
+        with patch.dict(layout_test.OUTPUT, b2=b'\x1b[?1049h\x1b[?1000h\x1b[?1006hMouse tracking'):
+            self.start('desktop', 1200, 800)
+            self.loc('#tree').get_by_role('button', name='Build', exact=True).click()
+            expect(self.loc('#term')).to_contain_text('Mouse tracking')
+            self.loc('#term').hover(position={'x': 60, 'y': 60})
+            self.page.evaluate('''() => {
+                const box = document.getElementById('copytext');
+                box.replaceChildren();
+                for (let i = 0; i < 400; i++) {
+                    const d = document.createElement('div');
+                    d.className = 'ln'; d.textContent = 'line ' + i;
+                    box.append(d);
+                }
+                document.getElementById('copydlg').showModal();
+                box.scrollTop = 2000;
+            }''')
+            bb = self.loc('#copytext').bounding_box()
+            self.page.mouse.move(bb['x'] + bb['width'] / 2, bb['y'] + bb['height'] / 2)
+            before = self.page.evaluate("() => document.getElementById('copytext').scrollTop")
+            self.page.mouse.wheel(0, -240)
+            self.page.evaluate('() => new Promise(requestAnimationFrame)')
+            after = self.page.evaluate("() => document.getElementById('copytext').scrollTop")
+            self.assertLess(after, before)
+            reports = ''.join(m['d'] for m in self.main_sent if m['t'] == 'in')
+            self.assertNotIn('\x1b[<64;', reports)
+
     def test_wheel_preserves_mouse_reporting(self):
         for xterm in (False, True):
             with self.subTest(xterm=xterm), patch.dict(layout_test.OUTPUT, b2=b'\x1b[?1049h\x1b[?1000h\x1b[?1006hMouse tracking'):
