@@ -572,9 +572,15 @@ function layout() {
 new ResizeObserver(() => { renderSplit(); layout(); }).observe($('stage'));
 
 // The visible height changes when a soft keyboard opens: follow it so the cursor stays in view.
+// Not while a key bar or joystick gesture is in progress: the reflow moves the pressed control
+// under the finger, which cancels the tap on the key bar and makes the captured joystick read the
+// moved centre as a drag into a wrong arrow. Hold the height; catch up when the gesture ends.
+let viewportPending = false;
+let gestureBusy = () => false;
 function followViewport() {
   const vv = window.visualViewport;
   if (vv && vv.scale !== 1) return;  // let the browser pan the magnified page
+  if (vv && gestureBusy()) { viewportPending = true; return; }
   const root = document.documentElement, height = vv ? Math.round(vv.height) : innerHeight;
   root.style.setProperty('--vh', height + 'px');
   if (!vv) return;
@@ -588,6 +594,11 @@ function followViewport() {
     return;
   }
   scrollTo(0, 0);
+}
+function catchUpViewport() {
+  if (!viewportPending) return;
+  viewportPending = false;
+  followViewport();
 }
 if (window.visualViewport) { visualViewport.addEventListener('resize', followViewport); visualViewport.addEventListener('scroll', followViewport); }
 followViewport();
@@ -4036,12 +4047,14 @@ $('joy').addEventListener('pointermove', e => {
 for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) $('joy').addEventListener(type, e => {
   if (e.pointerId !== joy.id) return;
   joy.id = null; joyStop(true); joyKnob(0, 0); $('joy').classList.remove('active');
+  catchUpViewport();
 });
 
 // Per-pointer tracking on #keys: separates taps from horizontal swipes on the collapsed key bar
 // (so swiping across Shift or Tab never fires accidental keys or drops a latched
 // modifier) and supports both tap-to-latch and multi-touch hold-and-tap chords (hold Shift + tap ←).
 const activeKeyPointers = new Map();
+gestureBusy = () => activeKeyPointers.size > 0 || joy.id !== null;
 function markHeldChordsUsed() {
   for (const p of activeKeyPointers.values()) {
     if (p.k && p.k.latch && !p.moved) p.chordUsed = true;
@@ -4110,6 +4123,7 @@ function endKeyPointer(e, canceled) {
   const p = activeKeyPointers.get(e.pointerId);
   if (!p) return;
   activeKeyPointers.delete(e.pointerId);
+  if (!activeKeyPointers.size) catchUpViewport();
   const tap = !canceled && !p.moved && K.isKeyTap(p.startX, p.startY, e.clientX, e.clientY);
   if (p.k.latch) {
     const chord = p.chordUsed;
