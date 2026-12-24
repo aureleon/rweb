@@ -108,6 +108,19 @@ class ClipboardFilesTest(unittest.TestCase):
         self.page.evaluate('finishImage()')
         self.assertRegex(self.names()[0], r'^clipboard-.*\.png$')
 
+    def test_pasted_image_ignores_the_browser_generic_name(self):
+        # Chrome hands a pasted clipboard image the name `image.png`; the bridge's collision
+        # avoidance would then stack `image (1).png` and friends. A paste gets the timestamp.
+        self.mode()
+        paste = lambda name: self.page.evaluate('''name => {
+            const dt = new DataTransfer();
+            dt.items.add(new File(['fixture'], name, {type: 'image/png'}));
+            document.getElementById('term').dispatchEvent(
+                new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true}));
+        }''', name)
+        paste('image.png')
+        self.assertRegex(self.names()[0], r'^clipboard-\d{4}-\d{2}-\d{2}-\d{6}\.png$')
+
     def test_cancel_uploads_during_put(self):
         self.mode()
         self.page.evaluate('''window.XMLHttpRequest = class {

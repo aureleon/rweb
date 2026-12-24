@@ -213,6 +213,11 @@ test('a pasted clipboard image gets a timestamped file name', () => {
   assert.equal(K.clipboardImageName(at, 'image/tiff'), 'clipboard-2026-12-14-090507.png');
   assert.equal(K.clipboardImageName(at, undefined), 'clipboard-2026-12-14-090507.png');
   assert.match(K.clipboardImageName(), /^clipboard-\d{4}-\d{2}-\d{2}-\d{6}\.png$/);
+  // The browser's generic paste name is not a name: a paste gets the timestamp, a real one keeps its own.
+  assert.equal(K.pastedImageName({name: 'image.png', type: 'image/png'}, at), 'clipboard-2026-12-14-090507.png');
+  assert.equal(K.pastedImageName({name: 'IMAGE.JPEG', type: 'image/jpeg'}, at), 'clipboard-2026-12-14-090507.jpg');
+  assert.equal(K.pastedImageName({name: '', type: 'image/webp'}, at), 'clipboard-2026-12-14-090507.webp');
+  assert.equal(K.pastedImageName({name: 'diagram.png', type: 'image/png'}, at), 'diagram.png');
 });
 
 test('scroll keys: finger down is Up (older), in the cursor-key mode the program asked for', () => {

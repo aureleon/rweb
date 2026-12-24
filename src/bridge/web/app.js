@@ -340,7 +340,8 @@ function sendImagePaste(file, view) {
   if (!canType()) { notice(whyNot()); return true; }
   if (!localFiles()) { notice('Image uploads are only available on the bridge host'); return true; }
   if (!state.canUpload) { notice('The clipboard holds an image; uploads are off. Start rweb with --enable-file-transfer --upload-dir to paste it as a file.'); return true; }
-  const named = file.name ? file : new File([file], K.clipboardImageName(new Date(), file.type), {type: file.type});
+  const name = K.pastedImageName(file, new Date());   // timestamps replace the browser's `image.png`
+  const named = name === file.name ? file : new File([file], name, {type: file.type});
   xf.queue.push({file: named, term: {session: view.session, block: view.block}, view});
   pumpUploads();
   return true;
