@@ -4166,6 +4166,12 @@ window.addEventListener('pointercancel', e => { if (activeKeyPointers.has(e.poin
 window.addEventListener('blur', () => {
   for (const p of activeKeyPointers.values()) cancelKeyPointer(p, true);
   activeKeyPointers.clear();
+  // The joystick keeps its own state: a blur mid-drag must release its arrow too, or repeats keep
+  // flowing into a window that no longer has focus.
+  if (joy.id !== null) {
+    joy.id = null; joyStop(true); joyKnob(0, 0); $('joy').classList.remove('active');
+    catchUpViewport();
+  }
   state.heldMods = {ctrl: 0, alt: 0, shift: 0, super: 0};
   syncLatchButtons();
 });

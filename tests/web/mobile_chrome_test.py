@@ -106,6 +106,28 @@ class MobileChromeTest(fixture.WorkspaceFixture):
     def test_desktop_workspace_selector(self):
         self.check_selector('desktop')
 
+    def test_blur_mid_drag_releases_the_joystick(self):
+        # A window blur cancels key-bar pointers; the joystick keeps its own state and used to
+        # keep repeating arrows into a window that no longer had focus.
+        self.hosts('phone')
+        self.loc('#tree').get_by_role('button', name='Editor', exact=True).tap()
+        expect(self.loc('#term')).to_contain_text('git status')
+        joy = self.loc('#joy').bounding_box()
+        cx, cy = joy['x'] + joy['width'] / 2, joy['y'] + joy['height'] / 2
+        cdp = self.page.context.new_cdp_session(self.page)
+        cdp.send('Input.dispatchTouchEvent', {'type': 'touchStart', 'touchPoints': [{'x': cx, 'y': cy}]})
+        cdp.send('Input.dispatchTouchEvent', {'type': 'touchMove', 'touchPoints': [{'x': cx, 'y': cy - 20}]})
+        self.page.wait_for_timeout(500)                     # repeats flowing
+        def frames():
+            self.page.evaluate('() => new Promise(requestAnimationFrame)')
+            return [m['key']['action'] for m in self.main_sent if m['t'] == 'key']
+        before = frames()
+        self.page.evaluate("() => window.dispatchEvent(new Event('blur'))")
+        self.page.wait_for_timeout(400)
+        after = frames()
+        self.assertEqual(after[len(before):], ['release'])
+        cdp.send('Input.dispatchTouchEvent', {'type': 'touchEnd', 'touchPoints': []})
+
     def test_viewport_height_waits_for_a_held_key_gesture(self):
         # The soft keyboard reflows the page as it opens or closes. Reflowing under a pressed
         # control moves it out from the finger: the key bar tap gets cancelled and the captured
