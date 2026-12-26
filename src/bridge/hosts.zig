@@ -90,7 +90,11 @@ pub const Host = struct {
                 defer s.mu.unlock(io);
                 if (s.retired.load(.acquire)) return error.HostRemoved;
                 if (s.tunnel) |*t| {
-                    if (try t.alive()) return rex.ws.Stream.fromNet(try rex.ws.connectUnix(io, t.path));
+                    if (try t.alive()) {
+                        if (rex.ws.connectUnix(io, t.path)) |stream| {
+                            return rex.ws.Stream.fromNet(stream);
+                        } else |_| {}
+                    }
                     t.stop(s);
                     s.tunnel = null;
                 }
@@ -99,6 +103,7 @@ pub const Host = struct {
                 // Dial the socket rather than trusting its mere existence.
                 const deadline = Io.Clock.awake.now(io).toMilliseconds() + 10_000;
                 while (Io.Clock.awake.now(io).toMilliseconds() < deadline) {
+                    if (s.retired.load(.acquire)) return error.HostRemoved;
                     if (!try tunnel.alive()) return error.SshExited;
                     const stream = rex.ws.connectUnix(io, tunnel.path) catch |e| switch (e) {
                         error.FileNotFound, error.ConnectionRefused => {

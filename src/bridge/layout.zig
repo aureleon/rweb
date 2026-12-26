@@ -98,7 +98,11 @@ pub fn ensureSecretFile(arena: Allocator, io: Io, path: []const u8, problem: *xf
     const base = std.fs.path.basename(path);
     if (base.len == 0 or std.mem.eql(u8, base, ".") or std.mem.eql(u8, base, "..")) return error.BadPath;
     const up = try xfer.openUploadDir(arena, io, dir, true, problem);
-    defer up.dir.close(io);
+    defer {
+        up.parts.close(io);
+        up.dir.deleteDir(io, ".rweb-partial") catch {};
+        up.dir.close(io);
+    }
     problem.setPath(path);
     const f = up.dir.createFile(io, base, .{ .exclusive = true, .truncate = false, .permissions = @fromBackingInt(@intCast(0o600)) }) catch |e| switch (e) {
         error.PathAlreadyExists => return false,

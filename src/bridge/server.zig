@@ -889,15 +889,10 @@ pub const Server = struct {
                     },
                 }
             } else if (is_login_get) {
-                // Static token form at `/`: never count a planted cookie from another port against
-                // the cookie budget, and still serve the form when no valid cookie is present.
-                switch (access.checkToken(s.opts.access, areq)) {
-                    .none, .right => {},
-                    .missing => why = .no_token,
-                    .wrong_cookie => why = .bad_token,
-                    .cross_site => why = .cross_site_token,
-                    .wrong => why = .bad_token,
-                }
+                // Static token form at `/`: valid cookies are scoped to `/s/<prefix>/`, so never
+                // validate or count cookies on the unprefixed login asset paths (avoids an
+                // unthrottled cookie-guessing oracle).
+                why = .no_token;
             } else {
                 const has_cookie = access.presentedToken(areq) != null;
                 if (has_cookie and s.cookie_limiter.isExhausted(s.io, nowMs(s.io), s.opts.max_cookie_failures, s.opts.token_window_ms)) {

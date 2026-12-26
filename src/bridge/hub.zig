@@ -842,6 +842,7 @@ pub const Hub = struct {
         errdefer gpa.destroy(h);
         h.* = .{ .gpa = gpa, .io = io, .cfg = cfg, .ctl = ctl, .xfers = xfer.Registry.init(gpa, io) };
         h.local_name = if (cfg.local_host_name) |n| try gpa.dupe(u8, n) else try hosts_mod.localName(gpa);
+        std.mem.replaceScalar(u8, h.local_name, ':', '-');
         errdefer gpa.free(h.local_name);
         ctl.mu.lockUncancelable(io);
         h.seen_generation = ctl.generation;
@@ -2623,6 +2624,9 @@ pub const Hub = struct {
             v.mu.lockUncancelable(h.io);
             if (v.redraw_seq == seq) v.needs_redraw = false;
             v.mu.unlock(h.io);
+            if (e == error.RedrawTooLarge) {
+                v.pushReply("{\"t\":\"notice\",\"msg\":\"the terminal is too large to show; resize or tap Fit\"}");
+            }
             return e;
         };
     }
@@ -3473,7 +3477,7 @@ pub const Hub = struct {
     /// Needs no memory past the tree.
     fn dropGoneTerminals(h: *Hub) void {
         h.refreshTree() catch return;
-        var detached: [64]u64 = undefined;
+        var detached: [256]u64 = undefined;
         var detached_n: usize = 0;
         h.mu.lockUncancelable(h.io);
         const dead = h.closeGoneLockedWith(&detached, &detached_n);
@@ -3566,7 +3570,7 @@ pub const Hub = struct {
         // Lists linked through `Terminal.link`: no memory needed, so no terminal is skipped or leaked.
         var todo: ?*Terminal = null;
         var dead: ?*Terminal = null;
-        var detached: [64]u64 = undefined;
+        var detached: [256]u64 = undefined;
         var detached_n: usize = 0;
         const now = std.Io.Clock.awake.now(h.io).toMilliseconds();
         {
