@@ -8,10 +8,12 @@
 // - Soft-keyboard text, composition and Backspace on touch screens are wterm's own business
 //   (it keeps a placeholder in its input box so Backspace works). Only physical keys are taken
 //   over by the page, to be sent to Rex as key events.
-let sharedWtermCore = null;
 window.makeWtermTerminal = async function (host, {fontSize, wheelSensitivity}) {
   const {WTerm, GhosttyCore} = window.RwebWterm;
-  const core = await (sharedWtermCore || (sharedWtermCore = GhosttyCore.load({wasmPath: 'vendor/ghostty-vt.wasm'})));
+  // One core per terminal: a GhosttyCore owns one VT screen, so sharing it between the page
+  // terminal and the pane views made them overwrite each other's content (git status showing up
+  // in the Build pane and vice versa, 2026-12-25).
+  const core = await GhosttyCore.load({wasmPath: 'vendor/ghostty-vt.wasm'});
   const ac = new AbortController();
   const {signal} = ac;
   // No auto-sizing: the grid is Rex's, and changes only when Rex says so.

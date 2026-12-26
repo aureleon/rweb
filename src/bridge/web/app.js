@@ -455,7 +455,10 @@ function clipboardShortcut(e) {
     if (!selected && !e.shiftKey && !e.metaKey) return false;  // Ctrl+C interrupts the foreground program.
     if (!e.repeat && selected) copyToClipboard(selected).catch(() => notice('Copy was refused. Use Copy text in the terminal menu.'));
   } else return false;
-  if (!e.metaKey) clipboardKeys.add(e.code); return true;
+  // Both halves of a swallowed chord stay swallowed: a release for a press that was never
+  // sent reaches the remote program as an unmatched key (the copy loop in layout_test saw exactly
+  // that leak as a stray `super` release after every Cmd+C, 2026-12-25).
+  clipboardKeys.add(e.code); return true;
 }
 // Keep Tab and Escape available to terminal programs. F6 changes focus on release
 // so holding it cannot cycle focus or send an unmatched key event to Rex.

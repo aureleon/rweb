@@ -73,7 +73,10 @@ class SessionGroupsTest(unittest.TestCase):
         expect(group.locator('.label[aria-current=true]')).to_have_text('Build')
         active = group.locator('.block.current')
         button = active.locator('.label')
-        # The highlight is the row itself, so it paints under the rename/close buttons too.
+        # The highlight is the row itself, so it paints under the rename/close buttons too. Move the
+        # pointer off the row first: where the click left it decides whether the label's own hover
+        # tint is up, and that tint is the row's colour — the mechanism is what is being tested.
+        self.page.mouse.move(1, 1)
         expect(active).not_to_have_css('background-color', 'rgba(0, 0, 0, 0)')
         expect(button).to_have_css('background-color', 'rgba(0, 0, 0, 0)')
         highlight = button.bounding_box()
