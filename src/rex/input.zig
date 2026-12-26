@@ -111,7 +111,7 @@ pub const Input = struct {
     in_flight: bool = false,
     closed: bool = false,
     wake: Io.Event = .unset,
-    idle: Io.Event = .is_set,
+    idle: Io.Condition = .init,
     stats: Stats = .{},
     worker: ?Io.Future(void) = null,
 
@@ -140,6 +140,7 @@ pub const Input = struct {
     pub fn close(q: *Input) void {
         q.mu.lockUncancelable(q.io);
         q.closed = true;
+        q.idle.broadcast(q.io);
         q.mu.unlock(q.io);
         q.wake.set(q.io);
         if (q.worker) |*w| w.cancel(q.io);
@@ -224,14 +225,20 @@ pub const Input = struct {
 
     /// Caller holds `mu`.
     fn kick(q: *Input) void {
-        q.idle.reset();
         q.wake.set(q.io);
     }
 
     /// Wait until everything submitted so far has been sent and answered. For tests and for
     /// closing a viewer politely.
     pub fn flush(q: *Input, timeout_ms: u32) !void {
-        try q.idle.waitTimeout(q.io, .{ .duration = .{ .raw = .fromMilliseconds(timeout_ms), .clock = .awake } });
+        const deadline = std.Io.Clock.awake.now(q.io).toMilliseconds() + timeout_ms;
+        try q.mu.lock(q.io);
+        defer q.mu.unlock(q.io);
+        while (!q.closed and (q.queue.len > 0 or q.in_flight)) {
+            const now = std.Io.Clock.awake.now(q.io).toMilliseconds();
+            if (now >= deadline) return error.Timeout;
+            try q.idle.waitTimeout(q.io, &q.mu, .{ .duration = .{ .raw = .fromMilliseconds(deadline - now), .clock = .awake } });
+        }
     }
 
     fn workerMain(q: *Input) void {
@@ -246,7 +253,7 @@ pub const Input = struct {
                 if (q.queue.len == 0) {
                     q.wake.reset();
                     q.in_flight = false;
-                    q.idle.set(q.io);
+                    q.idle.broadcast(q.io);
                     q.mu.unlock(q.io);
                     break;
                 }

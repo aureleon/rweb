@@ -204,6 +204,7 @@ pub const Mirror = struct {
         const m: *Mirror = @ptrCast(@alignCast(ctx));
         m.mu.lockUncancelable(m.io);
         defer m.mu.unlock(m.io);
+        if (m.status == .failed) return;
         m.ended = why;
         m.settled.set(m.io);
         if (m.observer) |o| if (o.ended) |f| f(o.ctx, why);
@@ -278,14 +279,17 @@ pub const Mirror = struct {
             .ground => {},
             .bytes => |b| e.vt.nextSlice(b),
         }
-        m.status = .live;
-        m.settled.set(m.io);
         m.snapshot_bytes = used;
         m.version += 1;
-        const rest = try m.gpa.dupe(u8, m.snap.items[used..]);
+        const rest = m.gpa.dupe(u8, m.snap.items[used..]) catch |err| {
+            m.snap.clearAndFree(m.gpa);
+            return err;
+        };
         defer m.gpa.free(rest);
         m.snap.clearAndFree(m.gpa);
         try m.splitter.?.feed(rest, m);
+        m.status = .live;
+        m.settled.set(m.io);
     }
 
     /// See `wire.snapshotEnd`.
@@ -578,6 +582,11 @@ pub const Mirror = struct {
             if (all.len <= max_bytes) return .{ .text = try out.toOwnedSlice(), .truncated = rows_cut };
             var start = all.len - max_bytes;
             while (start < all.len and all[start - 1] != '\n') start += 1; // begin at a line start
+            if (start == all.len) {
+                // Single trailing line longer than max_bytes: slice at the next UTF-8 boundary.
+                start = all.len - max_bytes;
+                while (start < all.len and (all[start] & 0xc0) == 0x80) start += 1;
+            }
             return .{ .text = try gpa.dupe(u8, all[start..]), .truncated = true };
         }
     }

@@ -692,6 +692,12 @@ pub const Control = struct {
             if (m.opcode != .text) return; // close or something we do not speak
             c.dispatch(m.data) catch |e| {
                 log.debug("dropping a message: {t}", .{e});
+                if (e == error.OutOfMemory) {
+                    c.failPending();
+                    c.mu.lockUncancelable(c.io);
+                    c.pushLocked(.{ .dropped = .{ .seq = 0 } });
+                    c.mu.unlock(c.io);
+                }
             };
         }
     }

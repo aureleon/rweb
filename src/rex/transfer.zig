@@ -81,7 +81,10 @@ pub const Stream = struct {
     pub fn next(s: *Stream) Error!?[]u8 {
         var empty: u32 = 0;
         while (true) {
-            const m = s.conn.readMessage(s.gpa) catch return error.Failed;
+            const m = s.conn.readMessage(s.gpa) catch |e| switch (e) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return error.Failed,
+            };
             switch (m.opcode) {
                 .binary => {
                     if (m.data.len == 0) {

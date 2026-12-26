@@ -404,10 +404,11 @@ pub const ControlRate = struct {
             r.bucket_count += 1;
             return true;
         }
+        if (limit == 0) return false;
         // The frame `limit` back from the newest, when there have been that many.
         if (r.seen >= limit) {
             const oldest = r.times[(r.next + max_control_per_second - limit) % max_control_per_second];
-            if (limit == 0 or now_ms - oldest < 1000) return false;
+            if (now_ms - oldest < 1000) return false;
         }
         r.times[r.next] = now_ms;
         r.next = (r.next + 1) % max_control_per_second;
@@ -433,7 +434,8 @@ pub const Conn = struct {
     /// `deadline_fired`: the watcher shut the stream. One watcher task per connection watches it
     /// (`watch`), started by the first timed write, rather than a task per frame.
     deadline: std.atomic.Value(i64) = .init(0),
-    watch_wake: Io.Event = .unset,
+    watch_mu: Io.Mutex = .init,
+    watch_cond: Io.Condition = .init,
     watcher: ?Io.Future(void) = null,
     /// Watcher tasks started, for tests (at most one per connection).
     watch_starts: u32 = 0,
@@ -660,24 +662,27 @@ pub const Conn = struct {
 
     /// The deadline watcher: shuts the stream if a timed write is still going at its deadline.
     fn watch(c: *Conn) void {
+        c.watch_mu.lockUncancelable(c.io);
+        defer c.watch_mu.unlock(c.io);
         while (true) {
-            c.watch_wake.reset();
             const d = c.deadline.load(.acquire);
             if (d == deadline_fired) return;
             if (d == 0) {
-                c.watch_wake.wait(c.io) catch return; // stopped
+                c.watch_cond.wait(c.io, &c.watch_mu) catch return; // stopped
                 continue;
             }
             const now = Io.Clock.awake.now(c.io).toMilliseconds();
             if (now >= d) {
                 // Only if that same write is still going: one that ended just now has cleared it.
                 if (c.deadline.cmpxchgStrong(d, deadline_fired, .acq_rel, .acquire) == null) {
+                    c.watch_mu.unlock(c.io);
                     c.stream.shutdown(c.io, .both) catch {}; // best effort: it fails every read and write after
+                    c.watch_mu.lockUncancelable(c.io);
                     return;
                 }
                 continue;
             }
-            c.watch_wake.waitTimeout(c.io, .{ .duration = .{ .raw = .fromMilliseconds(d - now), .clock = .awake } }) catch |e| switch (e) {
+            c.watch_cond.waitTimeout(c.io, &c.watch_mu, .{ .duration = .{ .raw = .fromMilliseconds(d - now), .clock = .awake } }) catch |e| switch (e) {
                 error.Timeout => {},
                 error.Canceled => return,
             };
@@ -729,8 +734,13 @@ pub const Conn = struct {
         }
         const mine = @max(1, Io.Clock.awake.now(c.io).toMilliseconds() + t);
         // A connection whose deadline already fired is shut: this write would fail anyway.
-        if (c.deadline.cmpxchgStrong(0, mine, .acq_rel, .acquire) != null) return error.WriteTimeout;
-        c.watch_wake.set(c.io);
+        c.watch_mu.lockUncancelable(c.io);
+        if (c.deadline.cmpxchgStrong(0, mine, .acq_rel, .acquire) != null) {
+            c.watch_mu.unlock(c.io);
+            return error.WriteTimeout;
+        }
+        c.watch_cond.signal(c.io);
+        c.watch_mu.unlock(c.io);
         const wrote = c.writeFrameLocked(op, data);
         // Clear it, unless the watcher fired first (then the stream is shut and this write failed).
         if (c.deadline.cmpxchgStrong(mine, 0, .acq_rel, .acquire) != null) return error.WriteTimeout;
@@ -861,9 +871,13 @@ pub const Conn = struct {
                     continue;
                 },
                 .close => {
+                    // RFC 6455 §5.5.1: a close payload is empty or >= 2 bytes (2-byte status + UTF-8 reason).
+                    const payload = buf.items[start..];
+                    if (payload.len == 1) return error.Protocol;
+                    if (payload.len > 2 and !std.unicode.utf8ValidateSlice(payload[2..])) return error.InvalidUtf8;
                     // The close frame's own payload is the message: drop what came before it.
-                    std.mem.copyForwards(u8, buf.items[0 .. buf.items.len - start], buf.items[start..]);
-                    buf.shrinkRetainingCapacity(buf.items.len - start);
+                    std.mem.copyForwards(u8, buf.items[0..payload.len], payload);
+                    buf.shrinkRetainingCapacity(payload.len);
                     return .close;
                 },
                 .continuation => {},
