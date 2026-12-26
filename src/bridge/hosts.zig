@@ -267,7 +267,7 @@ fn runtimeBase(gpa: Allocator) ![]u8 {
     return std.fmt.allocPrint(gpa, "{s}/.config/rweb/run", .{std.mem.span(home)});
 }
 
-pub fn localName(gpa: Allocator) ![]const u8 {
+pub fn localName(gpa: Allocator) ![]u8 {
     var buf: [256]u8 = undefined;
     const h = sys.hostname(&buf) orelse return gpa.dupe(u8, "this machine");
     return gpa.dupe(u8, h);

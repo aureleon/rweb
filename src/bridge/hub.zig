@@ -841,8 +841,9 @@ pub const Hub = struct {
         const h = try gpa.create(Hub);
         errdefer gpa.destroy(h);
         h.* = .{ .gpa = gpa, .io = io, .cfg = cfg, .ctl = ctl, .xfers = xfer.Registry.init(gpa, io) };
-        h.local_name = if (cfg.local_host_name) |n| try gpa.dupe(u8, n) else try hosts_mod.localName(gpa);
-        std.mem.replaceScalar(u8, h.local_name, ':', '-');
+        const local_name = if (cfg.local_host_name) |n| try gpa.dupe(u8, n) else try hosts_mod.localName(gpa);
+        std.mem.replaceScalar(u8, local_name, ':', '-');
+        h.local_name = local_name;
         errdefer gpa.free(h.local_name);
         ctl.mu.lockUncancelable(io);
         h.seen_generation = ctl.generation;
@@ -2625,7 +2626,7 @@ pub const Hub = struct {
             if (v.redraw_seq == seq) v.needs_redraw = false;
             v.mu.unlock(h.io);
             if (e == error.RedrawTooLarge) {
-                v.pushReply("{\"t\":\"notice\",\"msg\":\"the terminal is too large to show; resize or tap Fit\"}");
+                v.pushText("{\"t\":\"notice\",\"msg\":\"the terminal is too large to show; resize or tap Fit\"}");
             }
             return e;
         };
