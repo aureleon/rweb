@@ -8,9 +8,12 @@
 // - Soft-keyboard text, composition and Backspace on touch screens are wterm's own business
 //   (it keeps a placeholder in its input box so Backspace works). Only physical keys are taken
 //   over by the page, to be sent to Rex as key events.
+let sharedWtermCore = null;
 window.makeWtermTerminal = async function (host, {fontSize, wheelSensitivity}) {
   const {WTerm, GhosttyCore} = window.RwebWterm;
-  const core = await GhosttyCore.load({wasmPath: 'vendor/ghostty-vt.wasm'});
+  const core = await (sharedWtermCore || (sharedWtermCore = GhosttyCore.load({wasmPath: 'vendor/ghostty-vt.wasm'})));
+  const ac = new AbortController();
+  const {signal} = ac;
   // No auto-sizing: the grid is Rex's, and changes only when Rex says so.
   const handlers = {data: () => {}};
   let writing = 0;
@@ -35,7 +38,7 @@ window.makeWtermTerminal = async function (host, {fontSize, wheelSensitivity}) {
   let drag = null;
   host.addEventListener('touchstart', e => {
     drag = e.touches.length === 1 ? {y: e.touches[0].clientY, startY: e.touches[0].clientY, acc: 0, mode: null} : null;
-  }, {passive: true});
+  }, {passive: true, signal});
   host.addEventListener('touchmove', e => {
     if (!drag || e.touches.length !== 1) { drag = null; return; }
     const t = e.touches[0], b = wt.bridge;
@@ -62,15 +65,15 @@ window.makeWtermTerminal = async function (host, {fontSize, wheelSensitivity}) {
       } finally { handlers.data = send; }
       if (reports) send(reports);
     } else handlers.data(K.scrollKeys(rows, b.cursorKeysApp()));
-  }, {passive: false});
-  for (const type of ['touchend', 'touchcancel']) host.addEventListener(type, () => { drag = null; }, {passive: true});
+  }, {passive: false, signal});
+  for (const type of ['touchend', 'touchcancel']) host.addEventListener(type, () => { drag = null; }, {passive: true, signal});
 
   // The font size the grid is drawn at now. The page asks for a preferred size; when the grid would
   // be wider than the screen the size is reduced to fit. wterm measures cells and places its typing
   // overlay from on-screen coordinates, so shrinking with a CSS scale would put text in the wrong
   // place: the font itself is made smaller instead.
   let applied = fontSize;
-  const setFont = px => { applied = px; host.style.setProperty('--term-font-size', px + 'px'); host.style.setProperty('--term-row-height', Math.round(px * 1.2) + 'px'); try { wt._measureCharSize && wt._measureCharSize(); } catch {} };
+  const setFont = px => { applied = px; host.style.setProperty('--term-font-size', px + 'px'); host.style.setProperty('--term-row-height', Math.round(px * 1.2) + 'px'); try { wt._measureCharSize && wt._measureCharSize(); wt._lockHeight && wt._lockHeight(); } catch {} };
   setFont(fontSize);
   const cell = () => { try { return wt._measureCharSize(); } catch { return null; } };
 
@@ -94,7 +97,7 @@ window.makeWtermTerminal = async function (host, {fontSize, wheelSensitivity}) {
       lastTop = host.scrollTop;
       // Some browsers round scrollTop to whole pixels. Carry the difference to the next tick.
       remainder = target - lastTop;
-    }, {passive: false});
+    }, {passive: false, signal});
 
     // A trackpad sends wheel scrolling as a stream of tiny deltas, and wterm turns every event it
     // sees into one report for a mouse-tracking program: a flick would scroll dozens of lines while
@@ -132,7 +135,7 @@ window.makeWtermTerminal = async function (host, {fontSize, wheelSensitivity}) {
       ev.preventDefault();
       ev.stopPropagation();
       flush(ev.clientX, ev.clientY);
-    }, {capture: true, passive: false});
+    }, {capture: true, passive: false, signal});
   }
 
   const theme = {base: null, cur: null};
@@ -144,6 +147,7 @@ window.makeWtermTerminal = async function (host, {fontSize, wheelSensitivity}) {
     write(data) { writing++; try { wt.write(data); } finally { writing--; } },
     reset() { writing++; try { wt.write('\x1bc'); } finally { writing--; } },
     resize(c, r) { wt.resize(c, r); },
+    dispose() { ac.abort(); try { wt.destroy && wt.destroy(); } catch {} },
     focus() { wt.focus(); },
     blur() { const t = term.textarea; if (t) t.blur(); },
     onData(cb) { handlers.data = cb; },
@@ -152,7 +156,7 @@ window.makeWtermTerminal = async function (host, {fontSize, wheelSensitivity}) {
     // xterm.js lets the page see a key first and say "not yours" by returning false. Same here:
     // a capture listener on the terminal element runs before wterm's own handler on its input box.
     attachCustomKeyEventHandler(fn) {
-      for (const type of ['keydown', 'keyup']) host.addEventListener(type, e => { if (fn(e) === false) { e.stopImmediatePropagation(); e.stopPropagation(); } }, true);
+      for (const type of ['keydown', 'keyup']) host.addEventListener(type, e => { if (fn(e) === false) { e.stopImmediatePropagation(); e.stopPropagation(); } }, {capture: true, signal});
     },
     options: {
       set fontSize(px) { setFont(px); },

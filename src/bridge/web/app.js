@@ -74,7 +74,7 @@ const kind = K.pickTerm(new URLSearchParams(location.search).get('term'), LS.get
 const loadScript = src => new Promise((ok, no) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => no(new Error('could not load ' + src)); document.head.append(s); });
 let term = null, fitAddon = null, termKind = 'xterm', startupNote = null;
 // The live split's state (see "S4" below); here because layout and the theme read it from the start.
-const split = {live: false, win: null, enlarged: null, zoomSeen: new Set(), views: new Map(), sizes: new Map(), body: null, why: ''};
+const split = {live: false, win: null, enlarged: null, zoomSeen: new Set(), views: new Map(), sizes: new Map(), body: null, why: '', pendingSwitch: null};
 let wtermPaste = () => {};                // set to sendPaste once the page is ready
 if (kind === 'wterm') {
   try {
@@ -88,7 +88,7 @@ if (kind === 'wterm') {
     // its `sendPaste`, which would type it. The page takes those over (see "pastes" below); without
     // the hook, wterm is not used.
     const inp = term.wt && term.wt.input;
-    if (!inp || typeof inp.sendPaste !== 'function') { try { term.wt.destroy(); } catch {} $('term').replaceChildren(); $('term').classList.remove('rweb-wterm'); throw new Error('wterm: cannot take over pastes on this build'); }
+    if (!inp || typeof inp.sendPaste !== 'function') { try { term.dispose(); } catch {} $('term').replaceChildren(); $('term').classList.remove('rweb-wterm'); throw new Error('wterm: cannot take over pastes on this build'); }
     inp.sendPaste = text => { try { if (inp.selectionActions) inp.selectionActions.clearSelection(); } catch {} wtermPaste(String(text)); };
     // wterm types text a keyboard commits (its `input` and `compositionend` handlers) straight through
     // onData, so a phone keyboard's clipboard chip or a long composition would be typed, line ends and
@@ -98,15 +98,16 @@ if (kind === 'wterm') {
     // removes them). Without these hooks wterm is not used.
     const ta = inp.textarea;
     if (!ta || typeof inp.handleInput !== 'function' || typeof inp.handleCompositionEnd !== 'function' || typeof inp._onInput !== 'function' || typeof inp._onCompositionEnd !== 'function') {
-      try { term.wt.destroy(); } catch {} $('term').replaceChildren(); $('term').classList.remove('rweb-wterm'); throw new Error('wterm: cannot take over committed text on this build');
+      try { term.dispose(); } catch {} $('term').replaceChildren(); $('term').classList.remove('rweb-wterm'); throw new Error('wterm: cannot take over committed text on this build');
     }
     const committing = orig => function (ev) {
       // A touch Backspace: wterm sends DEL (or the program's key encoding) through onData; not text.
       if (ev && ev.inputType === 'deleteContentBackward' && this.touchPrimary) return orig.call(this, ev);
       const typed = this.onData, asPaste = !!ev && K.isPasteInput(ev.inputType);
+      const chordEligible = !ev || ev.type === 'compositionend' || ev.inputType === 'insertText' || ev.inputType === 'insertCompositionText';
       this.onData = (d, ...rest) => {
         if (asPaste || K.commitIsPaste(d)) { try { if (this.selectionActions) this.selectionActions.clearSelection(); } catch {} wtermPaste(String(d)); }
-        else if (ev?.inputType !== 'insertText' || !sendSoftChord(d)) typed.call(this, d, ...rest);
+        else if (!chordEligible || !sendSoftChord(d)) typed.call(this, d, ...rest);
       };
       try { return orig.call(this, ev); } finally { this.onData = typed; }
     };
@@ -454,7 +455,7 @@ function clipboardShortcut(e) {
     if (!selected && !e.shiftKey && !e.metaKey) return false;  // Ctrl+C interrupts the foreground program.
     if (!e.repeat && selected) copyToClipboard(selected).catch(() => notice('Copy was refused. Use Copy text in the terminal menu.'));
   } else return false;
-  clipboardKeys.add(e.code); return true;
+  if (!e.metaKey) clipboardKeys.add(e.code); return true;
 }
 // Keep Tab and Escape available to terminal programs. F6 changes focus on release
 // so holding it cannot cycle focus or send an unmatched key event to Rex.
@@ -576,6 +577,7 @@ new ResizeObserver(() => { renderSplit(); layout(); }).observe($('stage'));
 // under the finger, which cancels the tap on the key bar and makes the captured joystick read the
 // moved centre as a drag into a wrong arrow. Hold the height; catch up when the gesture ends.
 let viewportPending = false;
+let pasteDown = null;
 let gestureBusy = () => false;
 function followViewport() {
   const vv = window.visualViewport;
@@ -962,6 +964,7 @@ function dropped(delay) {
 function reconnectNow() {
   stopRetry(); step('ask'); state.retry = 500;
   if (state.ws) { const w = state.ws; state.ws = null; try { w.close(); } catch {} }
+  interruptHostRequest(); handleUploadSocketClose();
   connect();
 }
 $('banner-act').onclick = $('list-reconnect').onclick = reconnectNow;
@@ -1009,7 +1012,19 @@ function connect() {
     link.lastRx = performance.now();
     if (!link.healthy) { link.healthy = true; renderStatus(); }
     // Output is drawn only once the bridge has said it shows this page's terminal (see `ready`).
-    if (typeof ev.data !== 'string') { if (ready()) term.write(new Uint8Array(ev.data)); return; }
+    if (typeof ev.data !== 'string') {
+      if (ready()) {
+        if (state.awaitSnapshot) {
+          state.awaitSnapshot = false;
+          term.reset();
+          term.write(new Uint8Array(ev.data));
+          if (split.pendingSwitch) { split.pendingSwitch = null; renderSplit(); layout(); }
+        } else {
+          term.write(new Uint8Array(ev.data));
+        }
+      }
+      return;
+    }
     let m; try { m = JSON.parse(ev.data); } catch { return; }
     try { handleMessage(m); } catch (e) { if (dbgOn) dbgSend({ev: 'handler-threw', mt: m.t, msg: String(e && e.stack || e).slice(0, 300)}); }
   };
@@ -1022,6 +1037,7 @@ setInterval(() => {
   if (quiet > 5000 && link.healthy) { link.healthy = false; renderStatus(); }
   if (quiet > 8000) {
     state.ws = null; try { ws.close(); } catch {}
+    link.healthy = false; interruptHostRequest(); handleUploadSocketClose(); renderStatus();
     dropped(0);
   }
 }, 1000);
@@ -2315,6 +2331,8 @@ function openBlock(session, block, restoring, fromAlert) {
   if (host) state.browseHost = host;
   lastFit = '';
   if (restoring) startRestore(); else stopRestore();
+  const prevCurrent = state.current;
+  const sameSplit = split.live && prevCurrent && prevCurrent.session === session && prevCurrent.block !== block && split.views.has(block);
   state.pendingNew = null;
   state.current = {session, block}; state.opened = false; state.openedFromAlert = !!fromAlert; state.exited = null; state.viewGen++; setTabLast(state.current); LS.set('last', state.current);
   rememberHostTerm(host || hostId(state.hosts[0]) || '', state.current);
@@ -2323,7 +2341,16 @@ function openBlock(session, block, restoring, fromAlert) {
   if (existingAlert && (existingAlert.kind === 'bell' || existingAlert.kind === 'notify')) state.alerts.delete(K.alertKey(session, block));
   forgetPaste(); copyPendingView = null;
   dropForeignUploads();
-  term.reset(); virtualChords.clear(); clearLatched(); softReset();
+  if (sameSplit) {
+    state.awaitSnapshot = true;
+    split.pendingSwitch = {from: prevCurrent.block, to: block};
+    ensurePaneView(session, prevCurrent.block);
+  } else {
+    state.awaitSnapshot = false;
+    split.pendingSwitch = null;
+    term.reset();
+  }
+  virtualChords.clear(); clearLatched(); softReset();
   send({t: 'open', session, block});
   // On a wide screen typing goes to the terminal at once (on a phone this would pop up the keyboard):
   // what is typed right after a switch reaches the terminal just opened, as the bridge keeps the order.
@@ -2414,8 +2441,10 @@ function renderSplit() {
     fallback.setAttribute('aria-label', fallback.title + ' Show options');
   }
   const keep = new Set();
+  let placedCur = false;
   if (live) {
     const W = stage.clientWidth, H = stage.clientHeight, sid = sw.info.s.id, cur = sw.info.b.id;
+    const swPending = split.pendingSwitch && split.pendingSwitch.to === cur ? split.pendingSwitch : null;
     const {tiled} = sp;
     const drawPane = (p, z, layer) => {
       const box = K.paneBox(p.r, W, H);
@@ -2444,14 +2473,28 @@ function renderSplit() {
       hdr.classList.toggle('focused', p.b === cur);
       hdr.classList.toggle('floating', !!p.f);
       place(hdr, {x: box.x, y: box.y, w: box.w, h: K.SPLIT_HEADER_PX}, z + 1);
-      if (p.b === cur) { split.body = box.body; place($('term'), box.body, z); $('term').classList.add('in-split'); }
-      else if (p.t === false) {
+      if (p.b === cur) {
+        placedCur = true;
+        split.body = box.body;
+        if (swPending && split.views.has(p.b)) {
+          // Keep the destination pane's live pview on top until #term receives its first redraw frame.
+          const v = split.views.get(p.b);
+          v.body = box.body; place(v.host, box.body, z); fitPaneView(v);
+        } else {
+          $('term').hidden = false;
+          placeTerm(stage, keep, box.body, z);
+        }
+      } else if (p.t === false) {
         const ph = splitPart(stage, 'pholder', p.b, () => el('div', 'pholder'));
         ph.textContent = `${p.l || 'pane'}: not a terminal (shown in Rex)`;
         place(ph, box.body, z);
       } else {
         const v = ensurePaneView(sid, p.b);
-        v.body = box.body; place(v.host, box.body, z); fitPaneView(v);
+        v.body = box.body; place(v.host, box.body, swPending && p.b === swPending.from ? Math.max(0, z - 1) : z); fitPaneView(v);
+        if (swPending && p.b === swPending.from) {
+          $('term').hidden = false;
+          placeTerm(stage, keep, box.body, z);
+        }
       }
     };
     for (const p of tiled) drawPane(p, 1, null);
@@ -2462,7 +2505,8 @@ function renderSplit() {
       keep.add(fkey);
       const frame = splitPart(stage, 'flayer', fkey, () => el('div', 'flayer'));
       frame.classList.toggle('focused', layer.panes.some(p => p.b === cur));
-      place(frame, {x: lx, y: ly, w: Math.max(0, lw), h: Math.max(0, lh)}, layer.z);
+      const rzEl = [...stage.getElementsByClassName('fresize')].find(n => n.dataset.b === 'fresize:' + layer.i);
+      if (!rzEl?.dataset.dragging) place(frame, {x: lx, y: ly, w: Math.max(0, lw), h: Math.max(0, lh)}, layer.z);
       for (const p of layer.panes) drawPane(p, layer.z + 1, layer);
       if (canManage() && layer.panes.length) {
         const rkey = 'fresize:' + layer.i;
@@ -2472,6 +2516,10 @@ function renderSplit() {
         rz._layer = layer; rz._sid = sid; rz._frame = frame;
         if (!rz.dataset.dragging) place(rz, {x: lx + Math.max(0, lw) - 14, y: ly + Math.max(0, lh) - 14, w: 14, h: 14}, layer.z + 3);
       }
+    }
+    if (!placedCur) {
+      split.body = null;
+      $('term').hidden = true;
     }
     // The tiled layer's borders, to drag (S6). Not in observe mode.
     if (canManage()) for (const spItem of w.splits || []) {
@@ -2488,7 +2536,9 @@ function renderSplit() {
     }
   } else {
     split.body = null;
-    $('term').classList.remove('in-split'); for (const k of ['left', 'top', 'width', 'height', 'z-index']) $('term').style.removeProperty(k);
+    $('term').hidden = false;
+    $('term').classList.remove('in-split'); for (const k of ['left', 'top', 'width', 'height', 'max-height', 'z-index']) $('term').style.removeProperty(k);
+    if (termKind === 'wterm' && term && term.wt && term.wt._lockHeight) term.wt._lockHeight();
   }
   // Minimized floating layers: shown as chips at the bottom-left of the stage on desktop/tablet.
   if (w && !isPhone() && fl.minimized.length) {
@@ -2512,8 +2562,9 @@ function renderSplit() {
       bar.append(chip);
     }
   }
-  for (const n of [...stage.querySelectorAll('.phdr, .pholder, .pborder, .flayer, .fresize, .fchips, .dropzone')]) if (!keep.has(n.dataset.b)) n.remove();
-  for (const [bid, v] of split.views) if (!keep.has(bid) || bid === (sw && sw.info.b.id) || (sw && v.sid !== sw.info.s.id)) closePaneView(v);
+  for (const n of [...stage.querySelectorAll('.phdr, .pholder, .pborder, .flayer, .fresize, .fchips, .dropzone, .pbg')]) if (!keep.has(n.dataset.b)) n.remove();
+  const keepPendingTo = split.pendingSwitch ? split.pendingSwitch.to : null;
+  for (const [bid, v] of split.views) if (!keep.has(bid) || (bid === (sw && sw.info.b.id) && bid !== keepPendingTo) || (sw && v.sid !== sw.info.s.id)) closePaneView(v);
 }
 function splitPart(stage, cls, bid, make) {
   let n = [...stage.getElementsByClassName(cls)].find(x => x.dataset.b === bid);
@@ -2523,6 +2574,19 @@ function splitPart(stage, cls, bid, make) {
 // Important: the page's terminal has a full-stage size in the style sheet outside a split.
 function place(n, b, z) {
   for (const [k, v] of [['left', b.x + 'px'], ['top', b.y + 'px'], ['width', b.w + 'px'], ['height', b.h + 'px'], ['z-index', String(z)]]) n.style.setProperty(k, v, 'important');
+}
+// For wterm in a split, let _lockHeight() own #term's height (rows * rowHeight, capped by max-height)
+// so extra vertical pixels never expose scrollback rows above row 0 after `clear`, while .pbg fills the pane rect.
+function placeTerm(stage, keep, b, z) {
+  const t = $('term');
+  t.classList.add('in-split');
+  if (termKind !== 'wterm') { place(t, b, z); return; }
+  keep.add('term-bg');
+  const bg = splitPart(stage, 'pbg', 'term-bg', () => { const d = el('div', 'pbg'); d.style.cssText = 'position:absolute;background:var(--term-bg);pointer-events:none'; return d; });
+  place(bg, b, z);
+  t.style.removeProperty('height');
+  for (const [k, v] of [['left', b.x + 'px'], ['top', b.y + 'px'], ['width', b.w + 'px'], ['max-height', b.h + 'px'], ['z-index', String(z)]]) t.style.setProperty(k, v, 'important');
+  if (term && term.wt && term.wt._lockHeight) term.wt._lockHeight();
 }
 // ---- pane views: one pane socket and one wterm each ----
 const pausedPanes = new Map(); // Token streams need a tap even if the layout is redrawn.
@@ -2616,7 +2680,7 @@ function fitPaneView(v) { if (v.term && v.body) v.term.fitFont(state.fontSize, v
 function closePaneView(v) {
   v.closed = true; clearTimeout(v.timer);
   if (v.ws) { const ws = v.ws; v.ws = null; try { ws.close(); } catch {} }
-  if (v.term) { try { v.term.wt.destroy(); } catch {} }
+  if (v.term) { try { v.term.dispose ? v.term.dispose() : v.term.wt.destroy(); } catch {} }
   v.host.remove();
   if (split.views.get(v.bid) === v) split.views.delete(v.bid);
 }
@@ -2653,8 +2717,9 @@ $('stage').addEventListener('pointerdown', e => {
     place(bd, K.borderBox({...sp, ratio}, W, H), 5);
   };
   const end = ev => {
-    if (ev.pointerId !== id) return;
-    bd.removeEventListener('pointermove', move); bd.removeEventListener('pointerup', end); bd.removeEventListener('pointercancel', end);
+    if (ev.type !== 'blur' && ev.pointerId !== id) return;
+    bd.removeEventListener('pointermove', move); bd.removeEventListener('pointerup', end); bd.removeEventListener('pointercancel', end); bd.removeEventListener('lostpointercapture', end);
+    window.removeEventListener('blur', end);
     delete bd.dataset.dragging;
     if (ev.type === 'pointerup' && Math.abs(ratio - sp.ratio) >= 0.005) {
       const ses = state.tree.find(x => x.id === bd._sid);
@@ -2662,7 +2727,8 @@ $('stage').addEventListener('pointerdown', e => {
       send({t: 'resize_split', session: bd._sid, before: bd._sides.before, after: bd._sides.after, v: !!sp.v, ratio});
     } else place(bd, K.borderBox(sp, W, H), 5);
   };
-  bd.addEventListener('pointermove', move); bd.addEventListener('pointerup', end); bd.addEventListener('pointercancel', end);
+  bd.addEventListener('pointermove', move); bd.addEventListener('pointerup', end); bd.addEventListener('pointercancel', end); bd.addEventListener('lostpointercapture', end);
+  window.addEventListener('blur', end);
 });
 
 // C3: dragging a floating layer's corner handle resizes the layer (`place_layer`).
@@ -2685,8 +2751,9 @@ $('stage').addEventListener('pointerdown', e => {
     place(rz, {x: lx + lw - 14, y: ly + lh - 14, w: 14, h: 14}, layer.z + 3);
   };
   const end = ev => {
-    if (ev.pointerId !== id) return;
-    rz.removeEventListener('pointermove', move); rz.removeEventListener('pointerup', end); rz.removeEventListener('pointercancel', end);
+    if (ev.type !== 'blur' && ev.pointerId !== id) return;
+    rz.removeEventListener('pointermove', move); rz.removeEventListener('pointerup', end); rz.removeEventListener('pointercancel', end); rz.removeEventListener('lostpointercapture', end);
+    window.removeEventListener('blur', end);
     delete rz.dataset.dragging;
     if (ev.type === 'pointerup' && bounds.some((v, i) => Math.abs(v - layer.b[i]) >= 0.005)) {
       const ses = state.tree.find(x => x.id === sid);
@@ -2694,7 +2761,8 @@ $('stage').addEventListener('pointerdown', e => {
       send({t: 'place_layer', session: sid, block: layer.panes[0].b, bounds});
     } else renderSplit();
   };
-  rz.addEventListener('pointermove', move); rz.addEventListener('pointerup', end); rz.addEventListener('pointercancel', end);
+  rz.addEventListener('pointermove', move); rz.addEventListener('pointerup', end); rz.addEventListener('pointercancel', end); rz.addEventListener('lostpointercapture', end);
+  window.addEventListener('blur', end);
 });
 
 // C2 & C3: dragging a pane header. Floating headers move the floating layer (`place_layer`);
@@ -2753,9 +2821,11 @@ $('stage').addEventListener('pointerdown', e => {
       }
     }
   };
+  const cancel = ev => { if (ev.key === 'Escape') end({type: 'cancel', pointerId: id}); };
   const end = ev => {
-    if (ev.pointerId !== id) return;
+    if (ev.type !== 'blur' && ev.pointerId !== id) return;
     window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', end); window.removeEventListener('pointercancel', end);
+    window.removeEventListener('blur', end); window.removeEventListener('keydown', cancel);
     hdr.classList.remove('dragging');
     if (dropEl) { dropEl.remove(); dropEl = null; }
     clearTabMarks();
@@ -2780,6 +2850,7 @@ $('stage').addEventListener('pointerdown', e => {
     }
   };
   window.addEventListener('pointermove', move); window.addEventListener('pointerup', end); window.addEventListener('pointercancel', end);
+  window.addEventListener('blur', end); window.addEventListener('keydown', cancel);
 });
 
 // A tab represents a terminal block. Reordering on the strip moves its window,
@@ -3973,17 +4044,18 @@ function setMoreKeys(open) {
   main.append(mods, pad);
   K.ROW_MORE.forEach(k => make(k, more));
   // Paste opens a dialog, so it acts on a completed tap that ends on it, not on a horizontal swipe.
-  const paste = el('button', '', 'Paste'); paste.dataset.paste = '';
-  let pasteDown = null;
+  const paste = el('button', '', 'Paste'); paste.dataset.paste = ''; paste.type = 'button';
   paste.onpointerdown = e => { if (e.pointerType !== 'touch') e.preventDefault(); pasteDown = {id: e.pointerId, x: e.clientX, y: e.clientY}; };
-  paste.onpointercancel = () => { pasteDown = null; };
+  paste.onpointercancel = () => { pasteDown = null; catchUpViewport(); };
   paste.onpointerup = e => {
     if (!pasteDown || pasteDown.id !== e.pointerId) return;
     const tap = K.isKeyTap(pasteDown.x, pasteDown.y, e.clientX, e.clientY);
     pasteDown = null;
+    catchUpViewport();
     const on = document.elementFromPoint(e.clientX, e.clientY);
     if (tap && on && on.closest('button') === paste) doPaste();
   };
+  paste.onclick = e => { if (e.detail === 0) doPaste(); };
   more.append(paste);
   // The phone keeps the joystick, extra keys, and keyboard toggle together at the right end.
   const joy = el('button', 'joy'); joy.id = 'joy'; joy.type = 'button';
@@ -4054,7 +4126,7 @@ for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) $('joy'
 // (so swiping across Shift or Tab never fires accidental keys or drops a latched
 // modifier) and supports both tap-to-latch and multi-touch hold-and-tap chords (hold Shift + tap ←).
 const activeKeyPointers = new Map();
-gestureBusy = () => activeKeyPointers.size > 0 || joy.id !== null;
+gestureBusy = () => activeKeyPointers.size > 0 || joy.id !== null || pasteDown !== null;
 function markHeldChordsUsed() {
   for (const p of activeKeyPointers.values()) {
     if (p.k && p.k.latch && !p.moved) p.chordUsed = true;
@@ -4166,12 +4238,14 @@ window.addEventListener('pointercancel', e => { if (activeKeyPointers.has(e.poin
 window.addEventListener('blur', () => {
   for (const p of activeKeyPointers.values()) cancelKeyPointer(p, true);
   activeKeyPointers.clear();
+  pasteDown = null;
+  clipboardKeys.clear();
   // The joystick keeps its own state: a blur mid-drag must release its arrow too, or repeats keep
   // flowing into a window that no longer has focus.
   if (joy.id !== null) {
     joy.id = null; joyStop(true); joyKnob(0, 0); $('joy').classList.remove('active');
-    catchUpViewport();
   }
+  catchUpViewport();
   state.heldMods = {ctrl: 0, alt: 0, shift: 0, super: 0};
   syncLatchButtons();
 });
@@ -4186,7 +4260,7 @@ function setDebug(on) {
   dbgStarted = true;
   setInterval(() => dbgSend({ev: 'hb', vis: document.visibilityState}), 1000);
   const ta = term.textarea;
-  for (const ev of ['keydown', 'keyup']) ta.addEventListener(ev, e => dbgSend({ev, key: e.key, code: e.code, kc: e.keyCode, comp: e.isComposing}), true);
+  for (const ev of ['keydown', 'keyup']) document.addEventListener(ev, e => { if ($('term').contains(e.target)) dbgSend({ev, key: e.key, code: e.code, kc: e.keyCode, comp: e.isComposing}); }, true);
   for (const ev of ['beforeinput', 'input']) ta.addEventListener(ev, e => dbgSend({ev, it: e.inputType, data: e.data, comp: e.isComposing, val: ta.value}), true);
   for (const ev of ['compositionstart', 'compositionupdate', 'compositionend']) ta.addEventListener(ev, e => dbgSend({ev, data: e.data}), true);
   addEventListener('error', e => dbgSend({ev: 'jserror', msg: String(e.message), line: e.lineno, col: e.colno}));
@@ -4203,8 +4277,10 @@ function stopUploadsForObserve() {
   if (pending) notice(xf.xhr ? 'View only: the current upload can finish. Pending uploads were canceled.' : 'View only: pending uploads were canceled.');
 }
 function handleUploadSocketClose() {
+  clearTimeout(xf.retry); xf.retry = 0;
   const act = K.uploadOnSocketClose({hasXhr: !!xf.xhr, hasCurrent: !!xf.current, queueLen: xf.queue.length});
   if (act.dropCurrent) xf.current = null;
+  else if (xf.current) xf.current.socketClosed = true;
   if (act.dropQueue) xf.queue = [];
   if (act.notice) notice(act.notice);
 }
@@ -4377,6 +4453,12 @@ function ulRefused(msg, rate) {
   if (f.cancelled || state.observe) {
     notice(`Upload of ${f.file.name} did not finish. It will not be retried.`); pumpUploads(); return;
   }
+  if (f.socketClosed) {
+    ulRefused.tries.delete(f);
+    notice(`Cannot upload ${f.file.name}: connection dropped`);
+    pumpUploads();
+    return;
+  }
   const tries = (ulRefused.tries.get(f) || 0) + 1;
   if (rate && tries <= 3) { ulRefused.tries.set(f, tries); xf.queue.unshift(f); xf.retry = setTimeout(() => { xf.retry = 0; pumpUploads(); }, 1100); return; }
   ulRefused.tries.delete(f);
@@ -4404,7 +4486,10 @@ function putFile(file, token) {
     if (xf.xhr === req) xf.xhr = null;
     ulRefused('upload failed', true);
   };
-  req.onabort = () => { if (xf.xhr === req) xf.xhr = null; };
+  req.onabort = () => {
+    if (xf.xhr === req) xf.xhr = null;
+    if (xf.current) { xf.current = null; pumpUploads(); }
+  };
   req.send(file);
 }
 }
