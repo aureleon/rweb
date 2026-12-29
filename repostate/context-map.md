@@ -26,4 +26,4 @@ owner's machines, tailnet, accounts or private repositories goes here (AGENTS.md
 
 ## Handoff
 
-Tablets use the phone's joystick key bar, and desktop hides the touch keys. Checked with `zig fmt`, `repostate verify` and `node --check` only; no browser tests or simulator run.
+Tablets use the phone's joystick key bar, and visible panes no longer raise bell alerts. Checked with `zig fmt`, `repostate verify` and `node --check` only; no browser tests or simulator run.

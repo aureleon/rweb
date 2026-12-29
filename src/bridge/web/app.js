@@ -854,6 +854,55 @@ function reconcileAttention(m) {
   }
   scheduleAlertRender();
 }
+// Track which panes are currently visible in this window (focused + live split panes) and in any
+// other visible same-origin rweb tab/window so terminal bell notifications are suppressed for panes
+// the user is already looking at.
+const peerId = Math.random().toString(36).slice(2) + '-' + Date.now().toString(36);
+const peerVisiblePanes = new Map();
+let visiblePaneChannel = null;
+function visiblePaneKeysHere() {
+  const keys = [];
+  if (document.visibilityState !== 'visible' || $('pane').hidden || (isPhone() && phoneScreen() !== 'term')) return keys;
+  if (state.current && !$('term').hidden) keys.push(K.alertKey(state.current.session, state.current.block));
+  if (split.live) {
+    for (const v of split.views.values()) {
+      if (!v.host.hidden) {
+        const k = K.alertKey(v.sid, v.bid);
+        if (!keys.includes(k)) keys.push(k);
+      }
+    }
+  }
+  return keys;
+}
+function broadcastVisiblePanes() {
+  if (!visiblePaneChannel) return;
+  try { visiblePaneChannel.postMessage({t: 'vis', id: peerId, panes: visiblePaneKeysHere()}); } catch {}
+}
+function isPaneVisible(session, block) {
+  const key = K.alertKey(session, block);
+  if (visiblePaneKeysHere().includes(key)) return true;
+  for (const panes of peerVisiblePanes.values()) if (panes.has(key)) return true;
+  return false;
+}
+if (typeof BroadcastChannel !== 'undefined') {
+  try {
+    visiblePaneChannel = new BroadcastChannel('rweb-visible-panes');
+    visiblePaneChannel.onmessage = ev => {
+      const d = ev.data;
+      if (!d || d.id === peerId) return;
+      if (d.t === 'who') { broadcastVisiblePanes(); return; }
+      if (d.t === 'bye') { peerVisiblePanes.delete(d.id); return; }
+      if (d.t === 'vis' && Array.isArray(d.panes)) {
+        if (d.panes.length) peerVisiblePanes.set(d.id, new Set(d.panes));
+        else peerVisiblePanes.delete(d.id);
+      }
+    };
+    visiblePaneChannel.postMessage({t: 'who', id: peerId});
+    document.addEventListener('visibilitychange', broadcastVisiblePanes);
+    window.addEventListener('pagehide', () => { try { visiblePaneChannel.postMessage({t: 'bye', id: peerId}); } catch {} });
+  } catch { visiblePaneChannel = null; }
+}
+
 function onAlert(m) {
   if (!m) return;
   if (m.kind === 'reset') { clearAllAlerts(); return; }
@@ -863,6 +912,7 @@ function onAlert(m) {
   // bridge supplies snapshots, only its reconciled state resolves a waiting pane.
   if (m.kind === 'clear') { clearAlert(m.session, m.block, !state.attentionSnapshot); return; }
   if (state.tree.length > 0 && !knownInTree(m.session, m.block)) return;
+  if (m.kind === 'bell' && isPaneVisible(m.session, m.block)) return;
   const fire = K.shouldFireAlert(m.kind, {sound: state.alertSound, notify: state.alertNotify});
   if (!fire.visual) return;
   const now = Date.now();
@@ -2585,6 +2635,7 @@ function renderSplit() {
   }
   for (const n of [...stage.querySelectorAll('.phdr, .pholder, .pborder, .flayer, .fresize, .fchips, .dropzone, .pbg')]) if (!keep.has(n.dataset.b)) n.remove();
   for (const [bid, v] of split.views) if (!live || !keep.has(bid) || (sw && v.sid !== sw.info.s.id)) closePaneView(v);
+  broadcastVisiblePanes();
 }
 function setPaneViewParked(v, parked) {
   v.host.hidden = parked;
