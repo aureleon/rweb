@@ -607,16 +607,14 @@ button.icon { width: 32px; height: 32px; min-width: 32px; padding: 0; border: 1p
 #keys #key-compose[aria-expanded="true"] { color: var(--fg); background: var(--selected); border-color: var(--selected-border); }
 #keys #key-combos > button#key-combos-close { display: none; flex: 0 0 44px; margin-inline-start: auto; }
 #keys-latches { display: contents; }
-@media (pointer: fine) {
-  :root:not([data-narrow]) #keys :is(#keys-main, #keys-more) { display: none !important; }
-  :root:not([data-narrow]) #keys #key-combos button { flex: 0 0 52px; }
-  :root:not([data-narrow]) #keys #key-combos > button#key-combos-close { display: block; }
-}
+:root[data-view="desktop"] #keys :is(#keys-main, #keys-more) { display: none !important; }
+:root[data-view="desktop"] #keys #key-combos button { flex: 0 0 52px; }
+:root[data-view="desktop"] #keys #key-combos > button#key-combos-close { display: block; }
 @media (pointer: coarse) {
   #keys #key-combos button { height: 44px; }
 }
-:root[data-view="phone"] #keys #key-combos button { height: 44px; }
-:root[data-view="phone"] #keys #key-combos-f6 { display: none; }
+:root:is([data-view="phone"], [data-view="tablet"]) #keys #key-combos button { height: 44px; }
+:root:is([data-view="phone"], [data-view="tablet"]) #keys #key-combos-f6 { display: none; }
 #keys-main, #keys-more { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-start; }
 #keys button {
   flex: none;
@@ -643,8 +641,7 @@ button.icon { width: 32px; height: 32px; min-width: 32px; padding: 0; border: 1p
 }
 #keys button[aria-pressed="true"] { background: var(--accent-solid); border-color: var(--accent-solid); color: var(--accent-on-solid); }
 #keys-more button { flex: none; }
-@media (pointer: coarse) { #keys:not([hidden]) { display: flex; } }
-:root[data-narrow] #keys:not([hidden]) { display: flex; }
+:root:is([data-view="phone"], [data-view="tablet"]) #keys:not([hidden]) { display: flex; }
 
 #keys-pad { display: contents; }
 #keys-pad [data-pos="up"] { order: 1; }
@@ -1228,100 +1225,100 @@ button.prow:active:not(:disabled) { background: var(--control-active); }
 .sheet-title b { font-size: 17px; }
 .pop.sheet .sheet-done { flex: none; color: var(--accent); font-weight: 600; text-align: right; min-height: 32px; }
 
-/* ---- the phone view: the key row (V4), one row above the keyboard with the arrow joystick ---- */
+/* ---- the phone & tablet key row (V4), one row above the keyboard with the arrow joystick ---- */
 #joy, #kbd-key { display: none; }
 #keys-right { display: contents; }
-:root[data-view="phone"] #keys {
+:root:is([data-view="phone"], [data-view="tablet"]) #keys {
   --key-pressed: color-mix(in srgb, var(--fab), var(--fg) 28%);
   background: var(--term-bg); border-top: 0; padding: 4px 8px 6px;
 }
-:root[data-view="phone"] #keys button {
+:root:is([data-view="phone"], [data-view="tablet"]) #keys button {
   height: 38px; border: 0; border-radius: 10px; background: var(--fab); box-shadow: 0 1px 0 var(--shadow-sm);
 }
-:root[data-view="phone"] #joy {
+:root:is([data-view="phone"], [data-view="tablet"]) #joy {
   display: grid; place-items: center; flex: none; position: relative;
   width: 44px !important; height: 38px; padding: 0; border-radius: 19px !important; touch-action: none;
 }
 /* The joystick sits in the scrolling key row, whose buttons take `pan-x`: without this rule (it must
    outrank `#keys:not(.expanded) #keys-main button`) Android Chrome takes a sideways drag as a scroll of
    the row and cancels the pointer, so left and right never fire (emulator, 2026-12-05). */
-:root[data-view="phone"] #keys #keys-main #joy { touch-action: none; }
-:root[data-view="phone"] #keys-main :is([data-po="2"], [data-pos="toggle"]),
-:root[data-view="phone"] #keys.expanded #keys-main [data-enter],
-:root[data-view="phone"] #keys:not(.expanded) #keys-pad,
-:root[data-view="phone"] #keys:not(.expanded) #keys-mods [data-latch="shift"] { display: none; }
-:root[data-view="phone"] #keys:not(.expanded) #keys-main { gap: 8px; align-items: center; }
-:root[data-view="phone"] #keys:not(.expanded) #keys-mods {
+:root:is([data-view="phone"], [data-view="tablet"]) #keys #keys-main #joy { touch-action: none; }
+:root:is([data-view="phone"], [data-view="tablet"]) #keys-main :is([data-po="2"], [data-pos="toggle"]),
+:root:is([data-view="phone"], [data-view="tablet"]) #keys.expanded #keys-main [data-enter],
+:root:is([data-view="phone"], [data-view="tablet"]) #keys:not(.expanded) #keys-pad,
+:root:is([data-view="phone"], [data-view="tablet"]) #keys:not(.expanded) #keys-mods [data-latch="shift"] { display: none; }
+:root:is([data-view="phone"], [data-view="tablet"]) #keys:not(.expanded) #keys-main { gap: 8px; align-items: center; }
+:root:is([data-view="phone"], [data-view="tablet"]) #keys:not(.expanded) #keys-mods {
   display: flex; flex: none; background: var(--fab); border-radius: 19px;
 }
-:root[data-view="phone"] #keys:not(.expanded) #keys-mods button {
+:root:is([data-view="phone"], [data-view="tablet"]) #keys:not(.expanded) #keys-mods button {
   order: var(--po, 15); border-radius: 0; background: transparent; box-shadow: none;
 }
-:root[data-view="phone"] #keys:not(.expanded) #keys-mods [data-po="1"] { border-radius: 19px 0 0 19px; }
-:root[data-view="phone"] #keys:not(.expanded) #keys-mods [data-latch="ctrl"] { order: 10; }
-:root[data-view="phone"] #keys:not(.expanded) #keys-mods [data-latch="alt"] { order: 11; border-radius: 0 19px 19px 0; }
+:root:is([data-view="phone"], [data-view="tablet"]) #keys:not(.expanded) #keys-mods [data-po="1"] { border-radius: 19px 0 0 19px; }
+:root:is([data-view="phone"], [data-view="tablet"]) #keys:not(.expanded) #keys-mods [data-latch="ctrl"] { order: 10; }
+:root:is([data-view="phone"], [data-view="tablet"]) #keys:not(.expanded) #keys-mods [data-latch="alt"] { order: 11; border-radius: 0 19px 19px 0; }
 /* Leave room for the three 44px controls on the right, the capsule gap, and outer padding. */
-:root[data-view="phone"] #keys:not(.expanded) #keys-mods button {
+:root:is([data-view="phone"], [data-view="tablet"]) #keys:not(.expanded) #keys-mods button {
   width: min(44px, calc((100cqw - 156px) / 5));
 }
-:root[data-view="phone"] #keys:not(.expanded) #keys-mods [data-enter] { color: var(--fg); }
+:root:is([data-view="phone"], [data-view="tablet"]) #keys:not(.expanded) #keys-mods [data-enter] { color: var(--fg); }
 #keys-mods :is([data-tab], [data-enter]) > svg { display: none; }
-:root[data-view="phone"] #keys-mods :is([data-tab], [data-enter]) { display: grid; place-items: center; }
-:root[data-view="phone"] #keys-mods :is([data-tab], [data-enter]) > span { display: none; }
-:root[data-view="phone"] #keys-mods :is([data-tab], [data-enter]) > svg { display: block; }
+:root:is([data-view="phone"], [data-view="tablet"]) #keys-mods :is([data-tab], [data-enter]) { display: grid; place-items: center; }
+:root:is([data-view="phone"], [data-view="tablet"]) #keys-mods :is([data-tab], [data-enter]) > span { display: none; }
+:root:is([data-view="phone"], [data-view="tablet"]) #keys-mods :is([data-tab], [data-enter]) > svg { display: block; }
 #key-combos button[data-sym],
-:root[data-view="phone"] #keys:not(.expanded) #keys-main button[data-sym] { font-size: 0; }
+:root:is([data-view="phone"], [data-view="tablet"]) #keys:not(.expanded) #keys-main button[data-sym] { font-size: 0; }
 #key-combos button[data-sym]::after,
-:root[data-view="phone"] #keys:not(.expanded) #keys-main button[data-sym]::after {
+:root:is([data-view="phone"], [data-view="tablet"]) #keys:not(.expanded) #keys-main button[data-sym]::after {
   content: attr(data-sym); content: attr(data-sym) / ""; font: 19px -apple-system, system-ui, sans-serif;
 }
-:root[data-view="phone"] #keys:not(.expanded) #keys-right,
-:root[data-view="phone"] #keys.expanded #keys-pad::before { background: var(--fab); border-radius: 999px; }
-:root[data-view="phone"] #keys:not(.expanded) #keys-right {
+:root:is([data-view="phone"], [data-view="tablet"]) #keys:not(.expanded) #keys-right,
+:root:is([data-view="phone"], [data-view="tablet"]) #keys.expanded #keys-pad::before { background: var(--fab); border-radius: 999px; }
+:root:is([data-view="phone"], [data-view="tablet"]) #keys:not(.expanded) #keys-right {
   display: flex; order: 30; position: sticky; right: 0; margin-left: auto; flex: none;
   box-shadow: -8px 0 8px var(--term-bg);
 }
-:root[data-view="phone"] #keys:not(.expanded) #keys-right button { order: 0; background: transparent; }
-:root[data-view="phone"] #keys :is(#keys-tray-close, #kbd-key) { display: grid; place-items: center; color: var(--fg); }
-:root[data-view="phone"] #keys #keys-mods [data-latch][aria-pressed="true"] {
+:root:is([data-view="phone"], [data-view="tablet"]) #keys:not(.expanded) #keys-right button { order: 0; background: transparent; }
+:root:is([data-view="phone"], [data-view="tablet"]) #keys :is(#keys-tray-close, #kbd-key) { display: grid; place-items: center; color: var(--fg); }
+:root:is([data-view="phone"], [data-view="tablet"]) #keys #keys-mods [data-latch][aria-pressed="true"] {
   color: var(--fg); background: var(--key-pressed);
 }
-:root[data-view="phone"] #keys:not(.expanded) #keys-main button:is(:active, .active, .key-down, [aria-pressed="true"]):not(:disabled) {
+:root:is([data-view="phone"], [data-view="tablet"]) #keys:not(.expanded) #keys-main button:is(:active, .active, .key-down, [aria-pressed="true"]):not(:disabled) {
   border-radius: 12px; background: var(--key-pressed) content-box; padding: 2px;
 }
-:root[data-view="phone"] #keys.expanded #keys-right { display: none; }
-:root[data-view="phone"] #keys.expanded #keys-more { display: none !important; }
-:root[data-view="phone"] #keys.expanded #keys-main {
+:root:is([data-view="phone"], [data-view="tablet"]) #keys.expanded #keys-right { display: none; }
+:root:is([data-view="phone"], [data-view="tablet"]) #keys.expanded #keys-more { display: none !important; }
+:root:is([data-view="phone"], [data-view="tablet"]) #keys.expanded #keys-main {
   --arrow-width: clamp(36px, 10.5cqw, 44px);
   grid-template-columns: minmax(0, 1fr) auto;
 }
-:root[data-view="phone"] #keys.expanded #keys-pad {
+:root:is([data-view="phone"], [data-view="tablet"]) #keys.expanded #keys-pad {
   grid-template-columns: repeat(4, var(--arrow-width)); grid-template-rows: repeat(2, 38px); isolation: isolate;
 }
-:root[data-view="phone"] #keys.expanded #keys-pad::before {
+:root:is([data-view="phone"], [data-view="tablet"]) #keys.expanded #keys-pad::before {
   content: ""; grid-column: 4; grid-row: 1 / -1; z-index: -1; pointer-events: none;
 }
-:root[data-view="phone"] #keys.expanded #keys-pad button { width: 100%; }
-:root[data-view="phone"] #keys.expanded :is(#keys-tray-close, #kbd-key) {
+:root:is([data-view="phone"], [data-view="tablet"]) #keys.expanded #keys-pad button { width: 100%; }
+:root:is([data-view="phone"], [data-view="tablet"]) #keys.expanded :is(#keys-tray-close, #kbd-key) {
   grid-column: 4; background: transparent; box-shadow: none;
 }
-:root[data-view="phone"] #keys.expanded :is(#keys-tray-close, #kbd-key):active {
+:root:is([data-view="phone"], [data-view="tablet"]) #keys.expanded :is(#keys-tray-close, #kbd-key):active {
   padding: 3px; border-radius: 999px; background: var(--control-active) content-box;
 }
-:root[data-view="phone"] #keys.expanded #keys-tray-close { grid-row: 1; }
-:root[data-view="phone"] #keys.expanded #kbd-key { grid-row: 2; }
-:root[data-view="phone"] #keys.expanded #keys-mods { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-:root[data-view="phone"] #keys.expanded #keys-mods button { font-size: clamp(10px, 3cqw, 12px); }
-:root[data-view="phone"] #keys.expanded #keys-mods [data-po="1"] { grid-area: 1 / 1; }
-:root[data-view="phone"] #keys.expanded #keys-mods [data-tab] { grid-area: 1 / 2; }
-:root[data-view="phone"] #keys.expanded #keys-mods [data-latch="shift"] { grid-area: 1 / 3; }
-:root[data-view="phone"] #keys.expanded #keys-mods [data-home] { grid-area: 1 / 4; }
-:root[data-view="phone"] #keys.expanded #keys-mods [data-latch="ctrl"] { grid-area: 2 / 1; }
-:root[data-view="phone"] #keys.expanded #keys-mods [data-latch="alt"] { grid-area: 2 / 2; }
-:root[data-view="phone"] #keys.expanded #keys-mods [data-latch="super"] { grid-area: 2 / 3; }
-:root[data-view="phone"] #keys.expanded #keys-mods [data-end] { grid-area: 2 / 4; }
-:root[data-view="phone"] #keys.expanded #keys-mods button[data-sym] { font-size: 0; }
-:root[data-view="phone"] #keys.expanded #keys-mods button[data-sym]::after {
+:root:is([data-view="phone"], [data-view="tablet"]) #keys.expanded #keys-tray-close { grid-row: 1; }
+:root:is([data-view="phone"], [data-view="tablet"]) #keys.expanded #kbd-key { grid-row: 2; }
+:root:is([data-view="phone"], [data-view="tablet"]) #keys.expanded #keys-mods { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+:root:is([data-view="phone"], [data-view="tablet"]) #keys.expanded #keys-mods button { font-size: clamp(10px, 3cqw, 12px); }
+:root:is([data-view="phone"], [data-view="tablet"]) #keys.expanded #keys-mods [data-po="1"] { grid-area: 1 / 1; }
+:root:is([data-view="phone"], [data-view="tablet"]) #keys.expanded #keys-mods [data-tab] { grid-area: 1 / 2; }
+:root:is([data-view="phone"], [data-view="tablet"]) #keys.expanded #keys-mods [data-latch="shift"] { grid-area: 1 / 3; }
+:root:is([data-view="phone"], [data-view="tablet"]) #keys.expanded #keys-mods [data-home] { grid-area: 1 / 4; }
+:root:is([data-view="phone"], [data-view="tablet"]) #keys.expanded #keys-mods [data-latch="ctrl"] { grid-area: 2 / 1; }
+:root:is([data-view="phone"], [data-view="tablet"]) #keys.expanded #keys-mods [data-latch="alt"] { grid-area: 2 / 2; }
+:root:is([data-view="phone"], [data-view="tablet"]) #keys.expanded #keys-mods [data-latch="super"] { grid-area: 2 / 3; }
+:root:is([data-view="phone"], [data-view="tablet"]) #keys.expanded #keys-mods [data-end] { grid-area: 2 / 4; }
+:root:is([data-view="phone"], [data-view="tablet"]) #keys.expanded #keys-mods button[data-sym] { font-size: 0; }
+:root:is([data-view="phone"], [data-view="tablet"]) #keys.expanded #keys-mods button[data-sym]::after {
   content: attr(data-sym) / ""; font: 17px -apple-system, system-ui, sans-serif;
 }
 #joy::before { content: ""; position: absolute; inset: 6px 9px; border-radius: 50%; border: 1px solid var(--line); }

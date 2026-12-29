@@ -2317,7 +2317,7 @@ function updateControls() {
   if (comboItem) comboItem.disabled = !keysEnabled;
   if (!keysEnabled || (isPhone() && phoneScreen() !== 'term')) {
     setKeyCombos(false);
-    if (isPhone()) setMoreKeys(false);
+    if (usesTouchKeys()) setMoreKeys(false);
   }
   const download = $('pop-dl'), upload = $('pop-ul');
   if (download && upload) {
@@ -2997,11 +2997,12 @@ function measureView() {
 function applyView(force) {
   const next = measureView(), prev = views.now;
   const phone = next.view === 'phone';
-  if (prev && (prev.view === 'phone') !== phone) {
+  const touchKeys = phone || next.view === 'tablet';
+  if (prev && (prev.view === 'phone' || prev.view === 'tablet') !== touchKeys) {
     setMoreKeys(false);
     setKeyCombos(false);
   }
-  $('key-compose').setAttribute('aria-controls', phone ? 'keys-main' : 'key-combos');
+  $('key-compose').setAttribute('aria-controls', touchKeys ? 'keys-main' : 'key-combos');
   const root = document.documentElement;
   root.dataset.view = next.view;
   root.toggleAttribute('data-narrow', next.narrow);
@@ -3324,7 +3325,7 @@ function buildToolTerminal(pop) {
     if (!stillView(held)) { notice(VIEW_CHANGED); return; }
     if (canType()) send({t: 'fit', cols: d.cols, rows: d.rows, session: held.session, block: held.block}); else notice(whyNot());
   }, 'pop-fit');
-  if (!isPhone() && !$('key-compose').getClientRects().length) {
+  if (!usesTouchKeys() && !$('key-compose').getClientRects().length) {
     item(pop, $('key-combos').hidden ? 'Key combinations' : 'Hide key combinations', () => {
       closePop(false);
       const show = $('key-combos').hidden;
@@ -3965,6 +3966,7 @@ function setKeyCombos(show) {
   $('key-compose').setAttribute('aria-expanded', String(show));
 }
 
+function usesTouchKeys() { return isPhone() || views.now?.view === 'tablet'; }
 function setMoreKeys(open) {
   const more = $('keys-more');
   if (open === !more.hidden) return;
@@ -3973,7 +3975,7 @@ function setMoreKeys(open) {
   const toggle = pad.querySelector('[data-pos="toggle"]');
   const home = keys.querySelector('[data-home]'), end = keys.querySelector('[data-end]');
   const paste = keys.querySelector('[data-paste]'), meta = keys.querySelector('[data-latch="super"]');
-  const phone = isPhone();
+  const phone = usesTouchKeys();
 
   more.hidden = !open;
   keys.classList.toggle('expanded', open);
@@ -4034,7 +4036,7 @@ function setMoreKeys(open) {
   const closeTray = $('keys-tray-close');
   compose.onclick = event => {
     if (!ready() || !canType()) return;
-    if (isPhone()) {
+    if (usesTouchKeys()) {
       setMoreKeys(true);
       if (event.detail === 0) closeTray.focus({preventScroll: true});
       return;
