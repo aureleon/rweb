@@ -26,8 +26,4 @@ owner's machines, tailnet, accounts or private repositories goes here (AGENTS.md
 
 ## Handoff
 
-The local `wt/bridge-first` stack starts at `42c01523`. The first seven commits contain the bridge changes. The `wt/bridge-first-backend` checkpoint uses the original browser. Later commits integrate browser features and update the workspace and terminal controls. The final tree matches fork tip `791a899` apart from this handoff.
-
-The bridge checkpoint built in ReleaseSafe. Its Zig suite passed 552 tests and skipped 20. The final browser suite passed 91 tests in Chromium and 90 in WebKit, with one WebKit skip. All 75 JavaScript tests passed.
-
-The previously published stack remains on the fork. The local branches can be reviewed in order, starting with the bridge checkpoint.
+The focused split pane no longer renders black, and pane views stay live across clicks (`src/bridge/web/app.js`). Checked with `zig fmt`, `repostate verify` and `node --check` only; no browser tests or simulator run.

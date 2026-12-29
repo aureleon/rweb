@@ -1017,11 +1017,15 @@ function connect() {
     // Output is drawn only once the bridge has said it shows this page's terminal (see `ready`).
     if (typeof ev.data !== 'string') {
       if (ready()) {
-        if (state.awaitSnapshot) {
+        const sw = split.pendingSwitch;
+        if (sw && sw.to === state.current?.block) {
+          sw.frames.push(new Uint8Array(ev.data));
+          sw.readyTo = true;
+          tryFinishSplitSwitch(false);
+        } else if (state.awaitSnapshot) {
           state.awaitSnapshot = false;
           term.reset();
           term.write(new Uint8Array(ev.data));
-          if (split.pendingSwitch) { split.pendingSwitch = null; renderSplit(); layout(); }
         } else {
           term.write(new Uint8Array(ev.data));
         }
@@ -1117,7 +1121,13 @@ function handleMessage(m) {
       state.exited = (m.exited !== undefined && m.exited !== null) ? m.exited : null;
       $('empty').hidden = true; $('pane').hidden = false; $('keys').hidden = false;
       renderPhoneChrome();
-      term.resize(m.cols, m.rows); split.sizes.set(K.alertKey(m.session, m.block), {cols: m.cols, rows: m.rows}); renderSplit(); layout(); updateControls(); renderStatus();
+      split.sizes.set(K.alertKey(m.session, m.block), {cols: m.cols, rows: m.rows});
+      if (split.pendingSwitch && split.pendingSwitch.to === m.block) {
+        split.pendingSwitch.cols = m.cols; split.pendingSwitch.rows = m.rows;
+      } else {
+        term.resize(m.cols, m.rows);
+      }
+      renderSplit(); layout(); updateControls(); renderStatus();
       // An open reply can arrive after the user starts searching or opens a dialog.
       const editing = document.activeElement?.closest('input, textarea, select, [contenteditable="true"], dialog');
       if (focusOnOpen() && !fromAlert && (!editing || $('term').contains(editing))) term.focus();
@@ -2344,13 +2354,16 @@ function openBlock(session, block, restoring, fromAlert) {
   if (existingAlert && (existingAlert.kind === 'bell' || existingAlert.kind === 'notify')) state.alerts.delete(K.alertKey(session, block));
   forgetPaste(); copyPendingView = null;
   dropForeignUploads();
+  if (split.pendingSwitch) { clearTimeout(split.pendingSwitch.timer); split.pendingSwitch = null; }
   if (sameSplit) {
     state.awaitSnapshot = true;
-    split.pendingSwitch = {from: prevCurrent.block, to: block};
-    ensurePaneView(session, prevCurrent.block);
+    const from = prevCurrent.block;
+    const sw = {from, to: block, frames: [], readyTo: false, cols: null, rows: null, timer: 0};
+    sw.timer = setTimeout(() => tryFinishSplitSwitch(true), 500);
+    split.pendingSwitch = sw;
+    ensurePaneView(session, from);
   } else {
     state.awaitSnapshot = false;
-    split.pendingSwitch = null;
     term.reset();
   }
   virtualChords.clear(); clearLatched(); softReset();
@@ -2480,10 +2493,12 @@ function renderSplit() {
         placedCur = true;
         split.body = box.body;
         if (swPending && split.views.has(p.b)) {
-          // Keep the destination pane's live pview on top until #term receives its first redraw frame.
+          // Keep the destination pane's live pview visible until both panes are ready to swap.
           const v = split.views.get(p.b);
+          setPaneViewParked(v, false);
           v.body = box.body; place(v.host, box.body, z); fitPaneView(v);
         } else {
+          if (split.views.has(p.b)) setPaneViewParked(split.views.get(p.b), true);
           $('term').hidden = false;
           placeTerm(stage, keep, box.body, z);
         }
@@ -2493,8 +2508,10 @@ function renderSplit() {
         place(ph, box.body, z);
       } else {
         const v = ensurePaneView(sid, p.b);
-        v.body = box.body; place(v.host, box.body, swPending && p.b === swPending.from ? Math.max(0, z - 1) : z); fitPaneView(v);
-        if (swPending && p.b === swPending.from) {
+        const holdingFrom = !!(swPending && p.b === swPending.from);
+        setPaneViewParked(v, holdingFrom);
+        v.body = box.body; place(v.host, box.body, holdingFrom ? Math.max(0, z - 1) : z); fitPaneView(v);
+        if (holdingFrom) {
           $('term').hidden = false;
           placeTerm(stage, keep, box.body, z);
         }
@@ -2538,6 +2555,7 @@ function renderSplit() {
       if (!bd.dataset.dragging) place(bd, K.borderBox(spItem, W, H), 5);
     }
   } else {
+    if (split.pendingSwitch) tryFinishSplitSwitch(true);
     split.body = null;
     $('term').hidden = false;
     $('term').classList.remove('in-split'); for (const k of ['left', 'top', 'width', 'height', 'max-height', 'z-index']) $('term').style.removeProperty(k);
@@ -2566,8 +2584,31 @@ function renderSplit() {
     }
   }
   for (const n of [...stage.querySelectorAll('.phdr, .pholder, .pborder, .flayer, .fresize, .fchips, .dropzone, .pbg')]) if (!keep.has(n.dataset.b)) n.remove();
-  const keepPendingTo = split.pendingSwitch ? split.pendingSwitch.to : null;
-  for (const [bid, v] of split.views) if (!keep.has(bid) || (bid === (sw && sw.info.b.id) && bid !== keepPendingTo) || (sw && v.sid !== sw.info.s.id)) closePaneView(v);
+  for (const [bid, v] of split.views) if (!live || !keep.has(bid) || (sw && v.sid !== sw.info.s.id)) closePaneView(v);
+}
+function setPaneViewParked(v, parked) {
+  v.host.hidden = parked;
+  v.host.classList.toggle('pview', !parked);
+  v.cover.classList.toggle('pcover', !parked);
+}
+function tryFinishSplitSwitch(force) {
+  const sw = split.pendingSwitch;
+  if (!sw) return;
+  if (!force && !sw.readyTo) return;
+  const fromView = split.views.get(sw.from);
+  const fromReady = !fromView || (fromView.opened && fromView.awaitSnapshot === null);
+  if (!force && !fromReady) return;
+  clearTimeout(sw.timer);
+  split.pendingSwitch = null;
+  state.awaitSnapshot = false;
+  if (sw.cols && sw.rows) term.resize(sw.cols, sw.rows);
+  if (sw.frames.length) {
+    term.reset();
+    for (const chunk of sw.frames) term.write(chunk);
+  } else if (force) {
+    term.reset();
+  }
+  renderSplit(); layout();
 }
 function splitPart(stage, cls, bid, make) {
   let n = [...stage.getElementsByClassName(cls)].find(x => x.dataset.b === bid);
@@ -2586,6 +2627,7 @@ function placeTerm(stage, keep, b, z) {
   if (termKind !== 'wterm') { place(t, b, z); return; }
   keep.add('term-bg');
   const bg = splitPart(stage, 'pbg', 'term-bg', () => { const d = el('div', 'pbg'); d.style.cssText = 'position:absolute;background:var(--term-bg);pointer-events:none'; return d; });
+  if (bg.nextSibling !== t) stage.insertBefore(bg, t);
   place(bg, b, z);
   t.style.removeProperty('height');
   for (const [k, v] of [['left', b.x + 'px'], ['top', b.y + 'px'], ['width', b.w + 'px'], ['max-height', b.h + 'px'], ['z-index', String(z)]]) t.style.setProperty(k, v, 'important');
@@ -2614,7 +2656,7 @@ function ensurePaneView(sid, bid) {
   const badge = el('div', 'pane-health'), label = el('span'), retry = el('button', '', 'Retry pane');
   badge.hidden = true; label.setAttribute('role', 'status'); retry.type = 'button'; badge.append(label, retry); host.append(badge);
   const key = JSON.stringify([sid, bid]);
-  const v = {sid, bid, key, host, badge, label, retryButton: retry, body: null, el: body, term: null, ws: null, opened: false, retry: 0, timer: 0, closed: false, received: pausedPanes.get(key) || 0};
+  const v = {sid, bid, key, host, cover, badge, label, retryButton: retry, body: null, el: body, term: null, ws: null, opened: false, retry: 0, timer: 0, closed: false, received: pausedPanes.get(key) || 0};
   retry.onclick = () => { if (v.term && !v.ws) paneConnect(v); };
   split.views.set(bid, v);
   // wterm takes the keyboard as it starts, before its promise settles: give it back to the focused pane,
@@ -2661,6 +2703,7 @@ function paneConnect(v) {
         if (v.awaitSnapshot !== null) v.term.reset();
         v.term.write(new Uint8Array(ev.data)); v.received = Date.now();
         v.awaitSnapshot = null; v.badge.hidden = true; v.retry = 0; pausedPanes.delete(v.key);
+        tryFinishSplitSwitch(false);
       }
       return;
     }
