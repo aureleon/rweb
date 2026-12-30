@@ -153,6 +153,56 @@ class MobileChromeTest(fixture.WorkspaceFixture):
         after = self.page.evaluate("() => document.documentElement.style.getPropertyValue('--vh')")
         self.assertNotEqual(after, held)
 
+    def test_lost_pointerup_does_not_leave_a_key_held(self):
+        # A release that never reaches the page must not keep the key down and --vh frozen.
+        self.hosts('phone')
+        self.loc('#tree').get_by_role('button', name='Editor', exact=True).tap()
+        expect(self.loc('#term')).to_contain_text('git status')
+        tab = self.loc('#keys button[data-tab]')
+        cdp = self.page.context.new_cdp_session(self.page)
+        vh = "() => document.documentElement.style.getPropertyValue('--vh')"
+        self.page.evaluate("""() => { window.swallow = e => e.stopPropagation();
+            window.addEventListener('pointerup', window.swallow, true);
+            window.addEventListener('pointercancel', window.swallow, true); }""")
+        for ends in (True, False):
+            with self.subTest(touchend=ends):
+                self.page.set_viewport_size({'width': 390, 'height': 544})
+                self.page.wait_for_timeout(250)
+                box = tab.bounding_box()
+                point = {'x': box['x'] + box['width'] / 2, 'y': box['y'] + box['height'] / 2}
+                if ends:        # the browser ends the touch but the pointerup is lost
+                    cdp.send('Input.dispatchTouchEvent', {'type': 'touchStart', 'touchPoints': [point]})
+                else:           # nothing ends it: the next touch must clear it
+                    tab.dispatch_event('pointerdown', {'pointerId': 999, 'pointerType': 'touch', 'bubbles': True})
+                expect(self.loc('#keys .key-down')).to_have_count(1)
+                self.page.set_viewport_size({'width': 390, 'height': 844})
+                self.page.wait_for_timeout(250)
+                self.assertEqual(self.page.evaluate(vh), '544px')
+                if ends:
+                    cdp.send('Input.dispatchTouchEvent', {'type': 'touchEnd', 'touchPoints': []})
+                else:
+                    self.loc('#ph-title').dispatch_event('pointerdown', {'pointerId': 1000, 'pointerType': 'touch', 'isPrimary': True, 'bubbles': True})
+                self.page.wait_for_timeout(250)
+                self.assertEqual(self.page.evaluate(vh), '844px')
+                expect(self.loc('#keys .key-down')).to_have_count(0)
+
+    def test_lost_release_does_not_leave_the_joystick_held(self):
+        self.hosts('phone')
+        self.loc('#tree').get_by_role('button', name='Editor', exact=True).tap()
+        expect(self.loc('#term')).to_contain_text('git status')
+        vh = "() => document.documentElement.style.getPropertyValue('--vh')"
+        self.page.set_viewport_size({'width': 390, 'height': 544})
+        self.page.wait_for_timeout(250)
+        # A press with no release, as when the phone drops it; then the next touch elsewhere.
+        self.loc('#joy').dispatch_event('pointerdown', {'pointerId': 999, 'pointerType': 'touch', 'bubbles': True})
+        self.page.set_viewport_size({'width': 390, 'height': 844})
+        self.page.wait_for_timeout(250)
+        self.assertEqual(self.page.evaluate(vh), '544px')
+        self.loc('#ph-title').dispatch_event('pointerdown', {'pointerId': 1000, 'pointerType': 'touch', 'isPrimary': True, 'bubbles': True})
+        self.page.wait_for_timeout(250)
+        self.assertEqual(self.page.evaluate(vh), '844px')
+        expect(self.loc('#joy.active')).to_have_count(0)
+
 
 if __name__ == '__main__':
     unittest.main()

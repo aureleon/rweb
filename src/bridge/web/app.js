@@ -4402,19 +4402,30 @@ $('keys').addEventListener('pointerup', e => endKeyPointer(e, false));
 $('keys').addEventListener('pointercancel', e => endKeyPointer(e, true));
 window.addEventListener('pointerup', e => { if (activeKeyPointers.has(e.pointerId)) endKeyPointer(e, false); });
 window.addEventListener('pointercancel', e => { if (activeKeyPointers.has(e.pointerId)) endKeyPointer(e, true); });
-window.addEventListener('blur', () => {
+// Let go of every key bar, paste and joystick pointer, without acting on a tap.
+function dropGestures() {
   for (const p of activeKeyPointers.values()) cancelKeyPointer(p, true);
   activeKeyPointers.clear();
   pasteDown = null;
-  clipboardKeys.clear();
-  // The joystick keeps its own state: a blur mid-drag must release its arrow too, or repeats keep
-  // flowing into a window that no longer has focus.
+  // The joystick keeps its own state: release its arrow too, or it keeps repeating.
   if (joy.id !== null) {
     joy.id = null; joyStop(true); joyKnob(0, 0); $('joy').classList.remove('active');
   }
   catchUpViewport();
   state.heldMods = {ctrl: 0, alt: 0, shift: 0, super: 0};
   syncLatchButtons();
+}
+// A pointerup or pointercancel can go missing on a phone, leaving a key down and the height frozen.
+// No finger left on the screen, or a new first finger, means whatever is still tracked is stale.
+for (const type of ['touchend', 'touchcancel']) window.addEventListener(type, e => {
+  if (!e.touches.length && gestureBusy()) dropGestures();
+}, {capture: true, passive: true});
+window.addEventListener('pointerdown', e => {
+  if (e.pointerType === 'touch' && e.isPrimary && gestureBusy()) dropGestures();
+}, true);
+window.addEventListener('blur', () => {
+  clipboardKeys.clear();
+  dropGestures();
 });
 
 // ---- diagnostics: open with ?dbg=1 and start the bridge with --debug-input ----

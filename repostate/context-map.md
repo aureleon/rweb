@@ -26,4 +26,4 @@ owner's machines, tailnet, accounts or private repositories goes here (AGENTS.md
 
 ## Handoff
 
-The tablet key bar, bell suppression for visible panes, and split-pane switch and scroll fixes are in `src/bridge/web/`. Checked with `zig fmt`, `repostate verify` and `node --check` only. Next: run the browser suite and check the tablet key bar and pane switching in a simulator.
+Key bar, paste and joystick pointers are now dropped when no finger is left or a new first finger lands, so a lost `pointerup` no longer leaves Tab held and `--vh` frozen. Work is on `wt/stuck-key`, not merged or pushed. All `tests/web` Python suites and `keys.test.mjs` passed in Chromium. The cause of the lost release on the owner's phone is not reproduced; no simulator or phone run. Next: confirm on the phone.
