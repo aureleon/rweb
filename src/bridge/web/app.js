@@ -74,7 +74,7 @@ const kind = K.pickTerm(new URLSearchParams(location.search).get('term'), LS.get
 const loadScript = src => new Promise((ok, no) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => no(new Error('could not load ' + src)); document.head.append(s); });
 let term = null, fitAddon = null, termKind = 'xterm', startupNote = null;
 // The live split's state (see "S4" below); here because layout and the theme read it from the start.
-const split = {live: false, win: null, enlarged: null, zoomSeen: new Set(), views: new Map(), sizes: new Map(), body: null, why: '', pendingSwitch: null};
+const split = {live: false, win: null, enlarged: null, zoomSeen: new Set(), views: new Map(), sizes: new Map(), body: null, why: '', pendingSwitch: null, lastWindow: null};
 let wtermPaste = () => {};                // set to sendPaste once the page is ready
 if (kind === 'wterm') {
   try {
@@ -866,7 +866,7 @@ function visiblePaneKeysHere() {
   if (state.current && !$('term').hidden) keys.push(K.alertKey(state.current.session, state.current.block));
   if (split.live) {
     for (const v of split.views.values()) {
-      if (!v.host.hidden) {
+      if (!v.parked) {
         const k = K.alertKey(v.sid, v.bid);
         if (!keys.includes(k)) keys.push(k);
       }
@@ -1037,6 +1037,8 @@ function connect() {
   // copy/clip replies, pending terminal creation, alerts, downloads and unstarted uploads).
   // An upload PUT already in flight (`xf.xhr`) stays running so the bridge can finish saving it.
   state.opened = false; state.openedFromAlert = false; state.viewGen++; state.pendingNew = null;
+  if (split.pendingSwitch) { clearTimeout(split.pendingSwitch.timer); split.pendingSwitch = null; }
+  state.awaitSnapshot = false; state.scrollToBottom = true;
   forgetPaste(); copyPendingView = null; if (!xf.xhr) xf.current = null; xf.dlPending = 0; clearAllAlerts();
   const mine = () => state.ws === ws;          // a socket we abandoned must not act
   // Token mode: nothing is sent (see `send`) and nothing received is used until the first message
@@ -1074,10 +1076,18 @@ function connect() {
           tryFinishSplitSwitch(false);
         } else if (state.awaitSnapshot) {
           state.awaitSnapshot = false;
+          state.scrollToBottom = false;
           term.reset();
           term.write(new Uint8Array(ev.data));
+          term.scrollToBottom?.();
+          requestAnimationFrame(() => term.scrollToBottom?.());
         } else {
           term.write(new Uint8Array(ev.data));
+          if (state.scrollToBottom) {
+            state.scrollToBottom = false;
+            term.scrollToBottom?.();
+            requestAnimationFrame(() => term.scrollToBottom?.());
+          }
         }
       }
       return;
@@ -1212,7 +1222,15 @@ function handleMessage(m) {
       if (K.aboutTerm(m, state.current)) {
         if (m.reason === 'host_removed' || m.reason === 'host_changed') {
           showHostUnavailable(hostLabel(currentInfo()?.s.host), m.reason === 'host_changed');
-        } else showEmpty('That terminal was closed.');
+        } else {
+          const nextBid = remainingSplitPane(m.session, m.block);
+          if (nextBid) {
+            forgetLast(state.current);
+            openBlock(m.session, nextBid);
+          } else {
+            showEmpty('That terminal was closed.');
+          }
+        }
       }
       break;
     case 'notice': notice(m.msg); break;
@@ -1337,6 +1355,8 @@ function showHostUnavailable(name, changed) {
 function clearView(text) {
   state.info = null; renderInfo(); forgetPaste(); stopRestore(); copyPendingView = null;
   state.pendingNew = null; state.current = null; state.opened = false; state.openedFromAlert = false; state.exited = null; state.viewGen++;
+  if (split.pendingSwitch) { clearTimeout(split.pendingSwitch.timer); split.pendingSwitch = null; }
+  state.awaitSnapshot = false; state.scrollToBottom = false;
   dropForeignUploads();
   $('pane').hidden = true; $('keys').hidden = true; $('empty').hidden = false; $('empty-message').textContent = text;
   renderAll(); updateControls(); renderStatus();
@@ -2407,13 +2427,17 @@ function openBlock(session, block, restoring, fromAlert) {
   if (split.pendingSwitch) { clearTimeout(split.pendingSwitch.timer); split.pendingSwitch = null; }
   if (sameSplit) {
     state.awaitSnapshot = true;
+    state.scrollToBottom = true;
     const from = prevCurrent.block;
     const sw = {from, to: block, frames: [], readyTo: false, cols: null, rows: null, timer: 0};
-    sw.timer = setTimeout(() => tryFinishSplitSwitch(true), 500);
+    sw.timer = setTimeout(() => tryFinishSplitSwitch(true), 2000);
     split.pendingSwitch = sw;
-    ensurePaneView(session, from);
+    const fv = ensurePaneView(session, from);
+    if (split.body) { fv.body = split.body; place(fv.host, split.body, 0); }
+    setPaneViewParked(fv, true);
   } else {
     state.awaitSnapshot = false;
+    state.scrollToBottom = true;
     term.reset();
   }
   virtualChords.clear(); clearLatched(); softReset();
@@ -2510,6 +2534,7 @@ function renderSplit() {
   let placedCur = false;
   if (live) {
     const W = stage.clientWidth, H = stage.clientHeight, sid = sw.info.s.id, cur = sw.info.b.id;
+    split.lastWindow = {sid, panes: w.panes.filter(p => p.t !== false && !p.m).map(p => p.b)};
     const swPending = split.pendingSwitch && split.pendingSwitch.to === cur ? split.pendingSwitch : null;
     const {tiled} = sp;
     const drawPane = (p, z, layer) => {
@@ -2548,7 +2573,11 @@ function renderSplit() {
           setPaneViewParked(v, false);
           v.body = box.body; place(v.host, box.body, z); fitPaneView(v);
         } else {
-          if (split.views.has(p.b)) setPaneViewParked(split.views.get(p.b), true);
+          if (split.views.has(p.b)) {
+            const pv = split.views.get(p.b);
+            pv.body = box.body; place(pv.host, box.body, 0);
+            setPaneViewParked(pv, true);
+          }
           $('term').hidden = false;
           placeTerm(stage, keep, box.body, z);
         }
@@ -2637,10 +2666,35 @@ function renderSplit() {
   for (const [bid, v] of split.views) if (!live || !keep.has(bid) || (sw && v.sid !== sw.info.s.id)) closePaneView(v);
   broadcastVisiblePanes();
 }
+function remainingSplitPane(sid, closedBid) {
+  const s = state.tree.find(x => x.id === sid);
+  const exists = bid => !!bid && bid !== closedBid && (!s || s.blocks.some(b => b.id === bid));
+  const w = s && K.windowOf(s, closedBid);
+  const fromWin = w?.panes.find(p => p.t !== false && !p.m && exists(p.b));
+  if (fromWin) return fromWin.b;
+  for (const v of split.views.values()) if (v.sid === sid && exists(v.bid)) return v.bid;
+  if (split.lastWindow && split.lastWindow.sid === sid) {
+    const fromLast = split.lastWindow.panes.find(exists);
+    if (fromLast) return fromLast;
+  }
+  return null;
+}
 function setPaneViewParked(v, parked) {
-  v.host.hidden = parked;
+  const wasParked = !!v.parked;
+  v.parked = parked;
+  v.host.hidden = false;
   v.host.classList.toggle('pview', !parked);
+  v.host.classList.toggle('pview-parked', parked);
   v.cover.classList.toggle('pcover', !parked);
+  if (parked) {
+    // Keep parked views pinned to bottom so live output arriving while parked follows output.
+    if (v.term?.wt) v.term.wt._pinnedToBottom = true;
+  } else if (wasParked) {
+    fitPaneView(v);
+    const pin = () => { if (!v.closed && !v.parked) v.term?.scrollToBottom?.(); };
+    pin();
+    requestAnimationFrame(() => { pin(); requestAnimationFrame(pin); });
+  }
 }
 function tryFinishSplitSwitch(force) {
   const sw = split.pendingSwitch;
@@ -2651,15 +2705,22 @@ function tryFinishSplitSwitch(force) {
   if (!force && !fromReady) return;
   clearTimeout(sw.timer);
   split.pendingSwitch = null;
-  state.awaitSnapshot = false;
   if (sw.cols && sw.rows) term.resize(sw.cols, sw.rows);
   if (sw.frames.length) {
+    state.awaitSnapshot = false;
+    state.scrollToBottom = false;
     term.reset();
     for (const chunk of sw.frames) term.write(chunk);
   } else if (force) {
+    // Destination redraw hasn't arrived yet: keep awaitSnapshot/scrollToBottom armed so the
+    // first frame that arrives resets and scrolls cleanly instead of leaving #term stale.
+    state.awaitSnapshot = true;
+    state.scrollToBottom = true;
     term.reset();
   }
   renderSplit(); layout();
+  term.scrollToBottom?.();
+  requestAnimationFrame(() => term.scrollToBottom?.());
 }
 function splitPart(stage, cls, bid, make) {
   let n = [...stage.getElementsByClassName(cls)].find(x => x.dataset.b === bid);
@@ -2719,10 +2780,11 @@ function ensurePaneView(sid, bid) {
     if (split.live && previous?.isConnected && !host.contains(previous)) previous.focus({preventScroll: true});
   });
   window.makeWtermTerminal(body, {fontSize: state.fontSize}).then(t => {
-    if (v.closed) { try { t.wt.destroy(); } catch {} return; }
+    if (v.closed) { try { t.dispose ? t.dispose() : t.wt.destroy(); } catch {} return; }
     v.term = t; t.onData(() => {});                      // nothing typed here: typing goes to the focused pane
     if (t.textarea) { t.textarea.tabIndex = -1; t.textarea.readOnly = true; }
     if (state.termTheme) t.options.theme = state.termTheme;
+    fitPaneView(v);
     if (state.tokenMode && (pausedPanes.has(key) || !available())) panePaused(v);
     else paneConnect(v);
   }).catch(e => { console.warn('pane view', e); });
@@ -2751,9 +2813,15 @@ function paneConnect(v) {
     }
     if (typeof ev.data !== 'string') {
       if (v.opened) {
-        if (v.awaitSnapshot !== null) v.term.reset();
+        const firstSnap = v.awaitSnapshot !== null;
+        if (firstSnap) v.term.reset();
         v.term.write(new Uint8Array(ev.data)); v.received = Date.now();
         v.awaitSnapshot = null; v.badge.hidden = true; v.retry = 0; pausedPanes.delete(v.key);
+        if (firstSnap) {
+          const pin = () => { if (!v.closed) v.term?.scrollToBottom?.(); };
+          pin();
+          requestAnimationFrame(() => { pin(); requestAnimationFrame(pin); });
+        }
         tryFinishSplitSwitch(false);
       }
       return;

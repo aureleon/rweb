@@ -26,4 +26,4 @@ owner's machines, tailnet, accounts or private repositories goes here (AGENTS.md
 
 ## Handoff
 
-Tablets use the phone's joystick key bar, and visible panes no longer raise bell alerts. Checked with `zig fmt`, `repostate verify` and `node --check` only; no browser tests or simulator run.
+The tablet key bar, bell suppression for visible panes, and split-pane switch and scroll fixes are in `src/bridge/web/`. Checked with `zig fmt`, `repostate verify` and `node --check` only. Next: run the browser suite and check the tablet key bar and pane switching in a simulator.

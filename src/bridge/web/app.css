@@ -1329,9 +1329,10 @@ button.prow:active:not(:disabled) { background: var(--control-active); }
 #stage { position: relative; }
 :root[data-split] #stage { position: relative; overflow: hidden; background: var(--hairline); border-radius: 8px; }
 #term.in-split { position: absolute; background: var(--term-bg); }
-.pview, .pholder { position: absolute; overflow: hidden; background: var(--term-bg); }
-.pview .pterm { width: 100%; height: 100%; }
-.pview .pterm.rweb-wterm { height: auto; max-height: 100%; }
+.pview, .pview-parked, .pholder { position: absolute; overflow: hidden; background: var(--term-bg); }
+.pview-parked { visibility: hidden; pointer-events: none; }
+.pview .pterm, .pview-parked .pterm { width: 100%; height: 100%; }
+.pview .pterm.rweb-wterm, .pview-parked .pterm.rweb-wterm { border-radius: 0; box-shadow: none; padding: 0; height: auto; max-height: 100%; }
 .pane-health { position: absolute; inset: auto 4px 4px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px; padding: 4px 8px; background: var(--term-bg); color: var(--fg); border: 1px solid var(--hairline); border-radius: 6px; }
 .pane-health button { padding: 4px 8px; }
 .pview .pcover { position: absolute; inset: 0; cursor: pointer; }

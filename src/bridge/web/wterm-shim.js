@@ -149,6 +149,12 @@ window.makeWtermTerminal = async function (host, {fontSize, wheelSensitivity}) {
     write(data) { writing++; try { wt.write(data); } finally { writing--; } },
     reset() { writing++; try { wt.write('\x1bc'); } finally { writing--; } },
     resize(c, r) { wt.resize(c, r); },
+    scrollToBottom() {
+      try { wt._pinnedToBottom = true; } catch {}
+      host.scrollTop = host.scrollHeight;
+      try { wt._scrollToBottom && wt._scrollToBottom(); } catch {}
+      host.dispatchEvent(new Event('scroll'));
+    },
     dispose() { ac.abort(); try { wt.destroy && wt.destroy(); } catch {} },
     focus() { wt.focus(); },
     blur() { const t = term.textarea; if (t) t.blur(); },
