@@ -397,7 +397,7 @@ class HostsTest(fixture.WorkspaceFixture):
         self.tree['sessions'].pop()
         self.feed(**self.tree)
         self.feed(t='host_result', action='remove', host='startup-id')
-        expect(dialog.get_by_role('status')).to_have_text('Host removed.')
+        expect(self.loc('#hosts-result')).to_have_text('Host removed.')
         expect(remove).to_have_count(0)
         expect(dialog.get_by_role('button', name='Remove lab')).to_be_enabled()
         expect(self.loc('#pane')).to_be_hidden()

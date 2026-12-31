@@ -452,11 +452,11 @@ that still needs to be resolved waits for local Rex at startup.
 - **Split windows and floating panes (tablet and desktop).** A Rex window with several panes is drawn as Rex lays it out
   when every pane can be read at its size (at least 9 px text, at most 8 terminals); otherwise one pane at
   a time, switched with the tabs. The focused pane (accent header) takes typing; click another to focus
-  it, or press **Ctrl+Alt+arrow**. **⤢** in a pane's header (or a double-click) enlarges it; select **⊞ → Show the split** in the tab row to return. Drag a border to resize a split; drag a tiled pane's header onto another pane's edges to move,
+  it, or press **Ctrl+Alt+arrow**. **⤢** in a pane's header (or a double-click) enlarges it; select **⊞ → Show the split** in the tab row to return. While a tablet's keyboard is open the split may show one pane; it returns when the keyboard closes. Drag a border to resize a split; drag a tiled pane's header onto another pane's edges to move,
   onto its centre to swap (or press **Ctrl+Alt+Shift+arrow**), or onto another tab to move it there; drag tabs in
   the tab bar to reorder windows. Floating panes draw in Rex's stacking order above the split: click to raise,
   drag the header to move, drag the bottom-right corner handle to resize, click **—** to minimize to a chip at
-  bottom-left (click the chip to restore), or click **⬓** to dock. **Split right**, **Split below**,
+  bottom-left (click the chip to restore; minimizing the focused pane moves typing to a visible one), or click **⬓** to dock. **Split right**, **Split below**,
   **Float** / **Dock**, **Minimize** / **Restore**, and **New floating pane** are under **Manage pane** beside the tabs.
   `Layout` in Settings can keep a split window to one pane at a time. Layout changes made in the page
   resize the panes they touched to their new space; a pane another client controls keeps its size.
@@ -489,7 +489,7 @@ that still needs to be resolved waits for local Rex at startup.
   Select **Search older rows** for earlier output. New output freezes the displayed matches. Select **Restart at newest rows** to search the new output.
   The query never goes to the shell. Terminal Ctrl+F is unchanged.
 - **Scrolling.** Drag to scroll back through history. Over a full-screen program (an editor, a pager, a
-  coding agent) a drag scrolls inside that program, as a mouse wheel would.
+  coding agent) a drag or the mouse wheel scrolls inside that program. Typing returns to the newest output.
 - **Size.** Rex owns the terminal's size, and every client shares it. On a touch screen the page asks Rex
   to fit the terminal to your screen ("Fit Rex to this screen" in Settings); elsewhere it shrinks the
   text to fit instead. **+/−** in Settings changes the text size.
@@ -497,7 +497,7 @@ that still needs to be resolved waits for local Rex at startup.
   **Done** means the program reported completion. **Passed** requires a confirmed exit code of zero. A nonzero exit code means **Failed**. If no status or result is known, the pane has no job indicator. A quiet terminal is not proof that a job finished.
   rweb uses the exit of the program Rex started in the pane, not every command typed into an interactive shell. It cannot recover an exit it missed while disconnected. To keep a build's result visible, run it as its own pane, for example `rex run --keep-open --label Build -- make check`.
 - **Needs attention.** Select **Needs attention** in the sidebar to see programs that report blocked or error status. A process exit changes its pane indicator, not the program-status notification count.
-  The filter appears only when a pane needs attention. Each row names the terminal and reason. Selecting it opens the pane without starting to type into it. If the last item clears while the filter is open, select **Show all sessions** to return.
+  The filter appears only when a pane needs attention; its place in the list stays empty otherwise, so the rows never move under your finger. Each row names the terminal and reason. Selecting it opens the pane without starting to type into it. If the last item clears while the filter is open, select **Show all sessions** to return.
   Folded sessions show a count. The page title counts only blocked and failed programs, not bells or notifications.
   Typing, reading the prompt, or dismissing a notification does not resolve a blocked status. Rex must report that it changed.
   The bridge reads current program status after startup and reconnect. While status is pending or incomplete, the [attention list](../assets/screenshots/attention.png) says so. This check does not replay sounds or notifications.
@@ -525,6 +525,8 @@ that still needs to be resolved waits for local Rex at startup.
   **Reconnect** (section 7). The phone session list also provides recovery controls.
   When a secondary pane loses its connection, its output stays visible with a paused indicator until fresh output arrives.
   Reconnect a paused SSH pane explicitly. The page does not replay commands or pastes from a disconnected session.
+  An open dialog keeps its draft and can be confirmed once the terminal is back. Files you picked while away upload then. **View only** stays on in that tab.
+  When a remote host goes offline, its terminal stays on screen and reopens when the host returns.
 
 ## 10. File transfer (off by default)
 

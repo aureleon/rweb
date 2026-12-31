@@ -78,7 +78,7 @@ const kind = K.pickTerm(new URLSearchParams(location.search).get('term'), LS.get
 const loadScript = src => new Promise((ok, no) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => no(new Error('could not load ' + src)); document.head.append(s); });
 let term = null, fitAddon = null, termKind = 'xterm', startupNote = null;
 // The live split's state (see "S4" below); here because layout and the theme read it from the start.
-const split = {live: false, win: null, enlarged: null, enlargedMin: null, shown: null, zoomSeen: new Set(), views: new Map(), sizes: new Map(), body: null, why: '', pendingSwitch: null, lastWindow: null};
+const split = {live: false, win: null, enlarged: null, enlargedMin: null, shown: null, fitted: null, zoomSeen: new Set(), views: new Map(), sizes: new Map(), body: null, why: '', pendingSwitch: null, lastWindow: null};
 let wtermPaste = () => {};                // set to sendPaste once the page is ready
 if (kind === 'wterm') {
   try {
@@ -258,7 +258,7 @@ function sendSoftChord(text, key = K.keyFromText(text)) {
   if (!canType()) { if (state.current) notice(whyNot()); return true; }
   const typed = mods.shift ? K.keyText(key, true) : text;
   const chord = K.syntheticKey(key, mods, typed);
-  state.lastKeyAt = Date.now(); clearAlert(state.current.session, state.current.block);
+  showInput(); state.lastKeyAt = Date.now(); clearAlert(state.current.session, state.current.block);
   send({t: 'key', key: chord});
   send({t: 'key', key: {...chord, action: 'release'}});
   markHeldChordsUsed(); clearLatched();
@@ -318,7 +318,7 @@ function sendPaste(text, held) {
     multi.pending = {d, view};
     multi.timer = setTimeout(forgetPaste, 15000);
   }
-  state.lastKeyAt = Date.now();
+  showInput(); state.lastKeyAt = Date.now();
   clearAlert(view.session, view.block);
   send({t: 'paste', d, session: view.session, block: view.block});
 }
@@ -564,6 +564,7 @@ function terminalKey(e) {
       markHeldChordsUsed(); clearLatched();
     } else chord = K.keyObject(key, mods, action, mods.super ? '' : text, e.key);
   }
+  if (action !== 'release' && !isModifier) showInput();
   if (action !== 'release') { state.lastKeyAt = Date.now(); clearAlert(state.current.session, state.current.block); }
   send({t: 'key', key: {...chord, action}});
   e.preventDefault();
@@ -597,11 +598,25 @@ function isTouchClick(event) {
   return event.detail > 0 && (event.pointerType === 'touch' || event.pointerType === 'pen' || COARSE.matches);
 }
 function autoFitOn() { return LS.get('autofit', COARSE.matches) === true && termKind === 'wterm'; }
-let fitTimer = 0, lastFit = '';
+let fitTimer = 0, lastFit = '', refitAt = 0;
+// This window was drawn as a split here and is one pane only for now (the keyboard took the room, the screen
+// turned, a pane is enlarged). Resizing that pane in Rex would leave a split too uneven to draw again.
+function splitReturns() {
+  const sw = split.fitted && !isPhone() && layoutSetting() !== 'one' ? splitWindow() : null;
+  return !!sw?.w && split.fitted === JSON.stringify([sw.info.s.id, sw.w.id]) && K.splitPanes(sw.w).tiled.length + K.splitPanes(sw.w).floating.length > 1;
+}
+// Another client (Rex on the desktop, most often) may have sized the terminal since it was fitted here. It is
+// fitted again when the person is back at this page, not at once: two pages would resize it in turns.
+function refit() {
+  if (!autoFitOn() || !lastFit || lastFit === state.cols + 'x' + state.rows || Date.now() - refitAt < 2000) return;
+  refitAt = Date.now(); lastFit = ''; scheduleFit();
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refit(); });
+for (const id of ['stage', 'keys']) $(id).addEventListener('pointerdown', refit, {capture: true, passive: true});
 function scheduleFit() {
   clearTimeout(fitTimer);
   fitTimer = setTimeout(() => {
-    if (!autoFitOn() || split.live || !ready() || !canManage() || document.visibilityState !== 'visible') return;
+    if (!autoFitOn() || split.live || splitReturns() || !ready() || !canManage() || document.visibilityState !== 'visible') return;
     if (window.visualViewport && visualViewport.scale !== 1) return;  // magnification is local
     const stage = $('stage'); if ($('pane').hidden) return;
     const d = term.proposeDimensions(stage.clientWidth - 2, stage.clientHeight);
@@ -619,6 +634,12 @@ function layout() {
     for (const v of split.views.values()) fitPaneView(v);
     return;
   }
+  if (autoFitOn() && splitReturns()) {
+    // Its split comes back when the keyboard closes or the screen turns: until then only the width is fitted.
+    $('term').style.transform = ''; term.fitFont(state.fontSize, stage.clientWidth - 2);
+    requestAnimationFrame(() => { if (splitReturns() && !split.live) term.followCursor(); });
+    return;
+  }
   if (autoFitOn()) { $('term').style.transform = ''; term.setFontPx(state.fontSize); scheduleFit(); return; }
   if (termKind === 'wterm') {
     // No CSS scaling for wterm (it would break its cell measuring and typing overlay): the font shrinks instead.
@@ -632,8 +653,9 @@ function layout() {
   $('term').style.transform = scale < 1 ? `scale(${scale})` : '';
 }
 new ResizeObserver(() => { renderSplit(); layout(); }).observe($('stage'));
-// Alert toasts keep clear of the key bar, whose keys they would otherwise cover (app.css).
-new ResizeObserver(() => document.documentElement.style.setProperty('--keys-height', $('keys').offsetHeight + 'px')).observe($('keys'));
+// Toasts keep clear of the key bar and the banner, which they would otherwise cover (app.css).
+for (const [id, name] of [['keys', '--keys-height'], ['banner', '--banner-height']])
+  new ResizeObserver(() => document.documentElement.style.setProperty(name, $(id).offsetHeight + 'px')).observe($(id));
 
 // The visible height changes when a soft keyboard opens: follow it so the cursor stays in view.
 // Not while a key bar or joystick gesture is in progress: the reflow moves the pressed control
@@ -731,7 +753,14 @@ function hideNotice() {
   n.replaceChildren();
   clearTimeout(notice.t);
 }
+// A modal dialog covers the page and everything in it, so a notice raised under one is shown inside it.
+function homeNotice() {
+  const dialogs = [...document.querySelectorAll('dialog[open]')], home = dialogs.at(-1) || document.body;
+  if ($('notice').parentNode !== home) home.append($('notice'));
+}
+document.addEventListener('close', e => { if (e.target.contains($('notice'))) homeNotice(); }, true);
 function notice(text) {
+  homeNotice();
   const n = $('notice');
   n.classList.remove('alert-toast');
   n.replaceChildren(document.createTextNode(text));
@@ -743,6 +772,7 @@ function notice(text) {
 // clicks for ALERT_CLICK_GUARD_MS after appearing or changing so background output cannot hijack a
 // click into an attacker's terminal.
 function alertNotice(summary, onOpen) {
+  if ($('notice').parentNode !== document.body) document.body.append($('notice'));   // not over a question
   const n = $('notice');
   const shownAt = Date.now();
   n.classList.add('alert-toast');
@@ -885,7 +915,7 @@ function fireDesktopNotification(a, summary) {
     });
     n.onclick = () => {
       try { window.focus(); } catch {}
-      openBlock(a.session, a.block, false, true);
+      openAlert(a);
       try { n.close(); } catch {}
     };
   } catch {}
@@ -963,6 +993,9 @@ if (typeof BroadcastChannel !== 'undefined') {
   } catch { visiblePaneChannel = null; }
 }
 
+function openAlert(a) {
+  if (knownInTree(a.session, a.block)) openBlock(a.session, a.block, false, true); else notice('That terminal has closed');
+}
 function onAlert(m) {
   if (!m) return;
   if (m.kind === 'reset') { clearAllAlerts(); return; }
@@ -984,7 +1017,7 @@ function onAlert(m) {
   scheduleAlertRender();
   if (!allowed) return;
   if (!sameTerm(m, state.current)) {
-    alertNotice(summary, () => openBlock(m.session, m.block, false, true));
+    alertNotice(summary, () => openAlert(m));
   }
   if (fire.sound) playAlertChime(m.kind);
   if (fire.notify) fireDesktopNotification(m, summary);
@@ -1099,7 +1132,7 @@ function connect() {
   // An upload PUT already in flight (`xf.xhr`) stays running so the bridge can finish saving it.
   state.opened = false; state.openedFromAlert = false; state.viewGen++; state.pendingNew = null;
   if (split.pendingSwitch) { clearTimeout(split.pendingSwitch.timer); split.pendingSwitch = null; }
-  state.awaitSnapshot = false; state.scrollToBottom = true;
+  state.awaitSnapshot = false; state.scrollToBottom = true; lastFit = '';
   forgetPaste(); copyPendingView = null; if (!xf.xhr) xf.current = null; xf.dlPending = 0; clearAllAlerts();
   const mine = () => state.ws === ws;          // a socket we abandoned must not act
   // Token mode: nothing is sent (see `send`) and nothing received is used until the first message
@@ -1144,6 +1177,7 @@ function connect() {
           requestAnimationFrame(() => term.scrollToBottom?.());
         } else {
           term.write(new Uint8Array(ev.data));
+          if (!split.live && autoFitOn() && splitReturns()) requestAnimationFrame(() => term.followCursor());
           if (state.scrollToBottom) {
             state.scrollToBottom = false;
             term.scrollToBottom?.();
@@ -1203,6 +1237,7 @@ function handleMessage(m) {
     case 'tree': {
       state.haveTree = true;
       const prevTree = state.tree;
+      noteWindow();
       const selectedHost = currentInfo()?.s.host;
       const previousHost = hostById(selectedHost);
       const previousLocal = state.hosts[0];
@@ -1246,7 +1281,7 @@ function handleMessage(m) {
             // A split: the pane Rex focused, which is the new one; otherwise the last terminal.
             const w = pn.anchor ? K.windowOf(s, pn.anchor) : null;
             const fresh = w && w.focused && w.focused !== pn.anchor && s.blocks.some(b => b.id === w.focused) ? w.focused : s.blocks[s.blocks.length - 1].id;
-            openBlock(s.id, fresh);
+            openBlock(s.id, fresh, false, false, pn.left);
           }
         }
       } else {
@@ -1310,15 +1345,18 @@ function handleMessage(m) {
     // A late `closed` for a terminal the page has left since is not about the one it shows (H3).
     case 'closed':
       if (K.aboutTerm(m, state.current)) {
+        noteWindow();
         if (m.reason === 'host_removed' || m.reason === 'host_changed') {
           showHostUnavailable(hostLabel(currentInfo()?.s.host), m.reason === 'host_changed');
         } else {
           const nextBid = remainingSplitPane(m.session, m.block);
           if (nextBid) {
             forgetLast(state.current);
-            openBlock(m.session, nextBid);
+            openBlock(m.session, nextBid, false, false, true);
           } else {
             showEmpty('That terminal was closed.');
+            if (isPhone() && phoneScreen() === 'term') phoneBack();    // its empty screen offers nothing to do
+            notice('That terminal was closed.');
           }
         }
       }
@@ -1380,6 +1418,7 @@ function onError(m) {
     case 'ul': ulRefused(m.code === 'stale' ? 'the terminal on screen changed' : msg, m.rate === true); return;
     case 'new_terminal': case 'new_session': case 'manage': state.firstCreate = null; state.pendingNew = null; break;
     case 'fit': lastFit = ''; break;                 // the next layout may ask again
+    case 'focus_block': if (m.rate) return; break;   // several quick switches: the last one still opens
     case 'info': return;                             // a background poll: the next one tries again
     case 'paste': forgetPaste(); break;
   }
@@ -1425,6 +1464,12 @@ function retryOpen(r) {
 function focusBusy() {
   const a = document.activeElement;
   return !!popFor || !!a?.closest('input, textarea, select, [contenteditable="true"], dialog') && !$('term').contains(a);
+}
+// What is typed shows at the bottom: go there from the history.
+function showInput() {
+  const t = $('term');
+  if (termKind === 'wterm') { if (t.scrollHeight - t.scrollTop - t.clientHeight > 2) term.scrollToBottom(); }
+  else if (term.buffer.active.viewportY < term.buffer.active.baseY) term.scrollToBottom();
 }
 function focusTerm() { if (focusOnOpen() && !focusBusy()) term.focus(); }
 // Rex is back: a waiting retry goes now.
@@ -1535,6 +1580,7 @@ function renderCrumb() {
   $('crumb-session').textContent = info?.s.label || '';
   renderHeaderStatus(info);
   const tabs = $('tabs'), focused = tabs.contains(document.activeElement) && document.activeElement.dataset.block;
+  const scrolled = tabs.scrollLeft;
   tabs.replaceChildren();
   $('tabsel').hidden = true;
   $('tabrow').hidden = !info;
@@ -1561,7 +1607,10 @@ function renderCrumb() {
         if (b.id === focused) t.focus({preventScroll: true});
       }
     }
-    requestAnimationFrame(revealActiveTab);
+    tabs.scrollLeft = scrolled;
+    const active = K.alertKey(info.s.id, info.b.id), moved = active !== tabs.dataset.revealed;
+    tabs.dataset.revealed = active;
+    requestAnimationFrame(() => revealActiveTab(moved));
     $('tab-add').disabled = !canManage();
     $('tab-add').onclick = () => { state.pendingNew = {session: info.s.id, count: info.s.blocks.length, viewGen: state.viewGen, at: Date.now()}; send({t: 'new_terminal', session: info.s.id}); };
   }
@@ -1569,17 +1618,17 @@ function renderCrumb() {
   requestAnimationFrame(layout);
 }
 
-function revealActiveTab() {
+function revealActiveTab(reveal = true) {
   const tabs = $('tabs');
   const switcher = $('tabsel');
   // A visible switcher takes space from the strip. Hide it if the tabs fit without it.
   const freed = switcher.hidden ? 0 : switcher.offsetWidth + parseFloat(getComputedStyle($('tabrow')).columnGap);
   switcher.hidden = !tabs.clientWidth || tabs.scrollWidth <= tabs.clientWidth + freed + 1;
-  if (!tabs.clientWidth) return;
+  if (!tabs.clientWidth || !reveal) return;
   const active = tabs.querySelector('[aria-current="true"]');
   if (active) active.scrollIntoView({block: 'nearest', inline: 'nearest'});
 }
-new ResizeObserver(revealActiveTab).observe($('tabs'));
+new ResizeObserver(() => revealActiveTab()).observe($('tabs'));
 
 function toggleSession(id) {
   const folded = new Set(LS.get('folded', []));
@@ -2115,7 +2164,7 @@ function followRexFocus(prevTree) {
   });
   if (d.clearOwn) state.ownFocus = null;
   if (d.act === 'switch') {
-    openBlock(d.session, d.block);
+    openBlock(d.session, d.block, false, false, true);
   } else if (d.act === 'notice') {
     const s = state.tree.find(x => x.id === d.session);
     const name = s ? (blockLabel(s, d.block) || 'another pane') : 'another pane';
@@ -2212,9 +2261,9 @@ function sizeChangedPanes() {
   const reqs = K.paneSizeRequests(ps.rects, w, ps.grid);
   if (!reqs.length) return;                                  // Rex has not changed the layout yet
   state.pendingSize = null;
-  // The sizes known for these panes are from before the change: dropped, so the split is judged from the
-  // panes that report a size (the open one does at once) until each pane's own view says it.
-  for (const r of reqs) { split.sizes.delete(K.alertKey(ps.session, r.b)); send({t: 'size_pane', session: ps.session, block: r.b, cols: r.cols, rows: r.rows}); }
+  // The sizes known for these panes are from before the change. Judge the split by the ones asked for until
+  // each pane says its own: Rex says nothing when a pane already had that size.
+  for (const r of reqs) { split.sizes.set(K.alertKey(ps.session, r.b), {cols: r.cols, rows: r.rows}); send({t: 'size_pane', session: ps.session, block: r.b, cols: r.cols, rows: r.rows}); }
 }
 function splitPane(below) {
   const info = currentInfo(); if (!info || !canManage() || !sessionOnline(info.s.id)) return;
@@ -2332,7 +2381,9 @@ function requestPeeks() {
   if (!$('switcher').open || !link.healthy) return;
   const now = Date.now();
   // At most PEEK_MAX cards a round: a session with many tabs costs no more than a few reads a second.
-  for (const p of [...$('sw-grid').querySelectorAll('.peek')].slice(0, PEEK_MAX)) {
+  const area = $('sw-grid').getBoundingClientRect();
+  const shown = [...$('sw-grid').querySelectorAll('.peek')].filter(p => { const r = p.getBoundingClientRect(); return r.bottom > area.top && r.top < area.bottom; });
+  for (const p of shown.slice(0, PEEK_MAX)) {
     const key = K.alertKey(p.dataset.session, p.dataset.block), got = peeks.get(key);
     if (got) peekText(p, got.text);
     if (!got || now - got.at >= PEEK_EVERY_MS) { peeks.set(key, {text: got ? got.text : '', at: now}); send({t: 'peek', session: p.dataset.session, block: p.dataset.block}); }
@@ -2347,6 +2398,8 @@ function showPeek(m) {
 // The text sits in a block pinned to the card's bottom: a bare text node in a bottom-justified flex box
 // drew nothing in Mobile Safari (iPhone simulator, 2026-12-05).
 function peekText(p, text) { const t = p.querySelector('.ptxt'); if (t) t.textContent = text; }
+let peekScroll = 0;
+$('sw-grid').addEventListener('scroll', () => { clearTimeout(peekScroll); peekScroll = setTimeout(requestPeeks, 150); }, {passive: true});
 $('list-tabs').onclick = e => openSwitcher(isTouchClick(e));
 $('sw-close').onclick = e => closeSwitcher(isTouchClick(e));
 $('switcher').addEventListener('cancel', e => { e.preventDefault(); closeSwitcher(); });
@@ -2447,26 +2500,30 @@ function buildPhonePaneActions(pop) {
 // screen's edge (the browser's back gesture) and not while text is selected. A swipe on past the tab's
 // last pane splits it to the right (Rex for iOS, checked 2026-12-05); otherwise
 // it moves no further than the first or last.
+// A redraw can take the touched text out of the page, and its `touchend` with it: that is heard on the text.
 function onSwipe(elm, step) {
   let t0 = null;
-  elm.addEventListener('touchstart', e => {
-    t0 = e.touches.length === 1 && isPhone() ? {x: e.touches[0].clientX, y: e.touches[0].clientY, at: performance.now()} : null;
-  }, {passive: true});
-  elm.addEventListener('touchmove', e => { if (e.touches.length !== 1) t0 = null; }, {passive: true});
-  elm.addEventListener('touchcancel', () => { t0 = null; }, {passive: true});
-  elm.addEventListener('touchend', e => {
+  const end = e => {
     if (!t0 || e.changedTouches.length !== 1) { t0 = null; return; }
     const c = e.changedTouches[0], sel = String(window.getSelection ? window.getSelection() : '');
     const dir = K.swipeDir(t0.x, t0.y, c.clientX, c.clientY, performance.now() - t0.at, innerWidth, sel.length > 0);
     t0 = null;
     if (dir) step(dir);
+  };
+  elm.addEventListener('touchstart', e => {
+    const target = e.target;
+    target.addEventListener('touchend', ev => { if (!elm.contains(target)) end(ev); }, {passive: true, once: true});
+    t0 = e.touches.length === 1 && isPhone() ? {x: e.touches[0].clientX, y: e.touches[0].clientY, at: performance.now()} : null;
   }, {passive: true});
+  elm.addEventListener('touchmove', e => { if (e.touches.length !== 1) t0 = null; }, {passive: true});
+  elm.addEventListener('touchcancel', () => { t0 = null; }, {passive: true});
+  elm.addEventListener('touchend', end, {passive: true});
 }
 onSwipe($('stage'), dir => {
   const ct = currentTab(); if (!ct || !ct.tab) return;
   const i = ct.tab.blocks.indexOf(ct.info.b.id), n = ct.tab.blocks[i + dir];
   if (n) pickPane(ct.info.s.id, n);
-  else if (dir > 0) splitPane(false);
+  else if (dir > 0 && !(state.pendingNew && Date.now() - state.pendingNew.at < 5000)) splitPane(false);
 });
 onSwipe($('bar'), dir => {
   const ct = currentTab(); if (!ct || !ct.tab) return;
@@ -2523,12 +2580,13 @@ function updateControls() {
 
 // `restoring`: reopening the terminal this device had open (see `openRetry`), not the person's choice.
 // `fromAlert`: switched from an alert toast; do not auto-focus and wait for `opened` before typing.
-function openBlock(session, block, restoring, fromAlert) {
+// `auto`: the page chose it (a neighbour closed, Rex's focus moved): someone on the phone's list stays there.
+function openBlock(session, block, restoring, fromAlert, auto) {
   if (!available() || (state.tree.some(s => s.id === session) && !sessionOnline(session))) { notice('Not connected: terminal not opened'); return; }
   const host = state.tree.find(s => s.id === session)?.host;
   if (host) state.browseHost = host;
   lastFit = '';
-  if (restoring) startRestore(); else stopRestore();
+  startRestore();                          // a refusal that will pass (too many at once) is asked again
   settleComposition(); dropGestures();     // a held key or a half-typed word is for the terminal being left
   const prevCurrent = state.current;
   const sameSplit = split.live && prevCurrent && prevCurrent.session === session && prevCurrent.block !== block && split.views.has(block);
@@ -2560,8 +2618,8 @@ function openBlock(session, block, restoring, fromAlert) {
   send({t: 'open', session, block});
   // On a wide screen typing goes to the terminal at once (on a phone this would pop up the keyboard):
   // what is typed right after a switch reaches the terminal just opened, as the bridge keeps the order.
-  if (isPhone()) phoneToTerm(restoring);
-  closePop(false);
+  if (isPhone() && !(auto && phoneScreen() === 'list')) phoneToTerm(restoring);
+  if (!auto || !isPhone()) closePop(false);
   if (!isPhone()) {
     closeListIfNarrow();
     state.focusOpened = !fromAlert;
@@ -2646,6 +2704,7 @@ function renderSplit() {
     live = d.live && !split.enlarged && ready();
   } else split.win = null;
   split.live = live;
+  if (live) split.fitted = winKey;
   document.documentElement.toggleAttribute('data-split', live);
   // Why a split window is shown one pane at a time (keys.js `splitDecision`), for tests and diagnostics.
   if (w && !live) document.documentElement.dataset.splitWhy = split.enlarged ? 'enlarged' : split.why; else delete document.documentElement.dataset.splitWhy;
@@ -2665,7 +2724,6 @@ function renderSplit() {
   let placedCur = false;
   if (live) {
     const W = stage.clientWidth, H = stage.clientHeight, sid = sw.info.s.id, cur = sw.info.b.id;
-    split.lastWindow = {sid, panes: w.panes.filter(p => p.t !== false && !p.m).map(p => p.b)};
     const swPending = split.pendingSwitch && split.pendingSwitch.to === cur ? split.pendingSwitch : null;
     const {tiled} = sp;
     const drawPane = (p, z, layer) => {
@@ -2797,6 +2855,11 @@ function renderSplit() {
   for (const [bid, v] of split.views) if (!live || !keep.has(bid) || (sw && v.sid !== sw.info.s.id)) closePaneView(v);
   broadcastVisiblePanes();
 }
+// The open terminal's window, kept for when it closes: the tree without it can arrive before `closed`.
+function noteWindow() {
+  const sw = splitWindow();
+  if (sw?.w) split.lastWindow = {sid: sw.info.s.id, open: sw.info.b.id, panes: sw.w.panes.filter(p => p.t !== false && !p.m).map(p => p.b)};
+}
 function remainingSplitPane(sid, closedBid) {
   const s = state.tree.find(x => x.id === sid);
   const exists = bid => !!bid && bid !== closedBid && (!s || s.blocks.some(b => b.id === bid));
@@ -2804,7 +2867,7 @@ function remainingSplitPane(sid, closedBid) {
   const fromWin = w?.panes.find(p => p.t !== false && !p.m && exists(p.b));
   if (fromWin) return fromWin.b;
   for (const v of split.views.values()) if (v.sid === sid && exists(v.bid)) return v.bid;
-  if (split.lastWindow && split.lastWindow.sid === sid) {
+  if (split.lastWindow && split.lastWindow.sid === sid && split.lastWindow.open === closedBid) {
     const fromLast = split.lastWindow.panes.find(exists);
     if (fromLast) return fromLast;
   }
@@ -3120,10 +3183,11 @@ $('stage').addEventListener('pointerdown', e => {
     }
   };
   const cancel = ev => { if (ev.key === 'Escape') end({type: 'cancel', pointerId: id}); };
+  const stale = ev => { if (ev.isPrimary) end({type: 'cancel', pointerId: id}); };   // the release was lost
   const end = ev => {
     if (ev.type !== 'blur' && ev.pointerId !== id) return;
     window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', end); window.removeEventListener('pointercancel', end);
-    window.removeEventListener('blur', end); window.removeEventListener('keydown', cancel);
+    window.removeEventListener('blur', end); window.removeEventListener('keydown', cancel); window.removeEventListener('pointerdown', stale, true);
     hdr.classList.remove('dragging');
     if (dropEl) { dropEl.remove(); dropEl = null; }
     clearTabMarks();
@@ -3148,7 +3212,7 @@ $('stage').addEventListener('pointerdown', e => {
     }
   };
   window.addEventListener('pointermove', move); window.addEventListener('pointerup', end); window.addEventListener('pointercancel', end);
-  window.addEventListener('blur', end); window.addEventListener('keydown', cancel);
+  window.addEventListener('blur', end); window.addEventListener('keydown', cancel); window.addEventListener('pointerdown', stale, true);
 });
 
 // A tab represents a terminal block. Reordering on the strip moves its window,
@@ -3213,10 +3277,11 @@ $('tabs').addEventListener('pointerdown', e => {
     place(preview, K.dropHighlightBox(to.pane.box, to.pane.side), 95);
   }
   function cancel(ev) { if (ev.key === 'Escape') { cancelled = true; clear(); } }
+  function stale(ev) { if (ev.isPrimary) end({type: 'cancel', pointerId: id}); }
   function end(ev) {
     if (ev.pointerId !== id && ev.type !== 'blur') return;
     window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', end);
-    window.removeEventListener('pointercancel', end); window.removeEventListener('keydown', cancel); window.removeEventListener('blur', end);
+    window.removeEventListener('pointercancel', end); window.removeEventListener('keydown', cancel); window.removeEventListener('blur', end); window.removeEventListener('pointerdown', stale, true);
     clear(); if (!started) return;
     suppressTabClick = true; setTimeout(() => { suppressTabClick = false; }, 50);
     const to = ev.type === 'pointerup' && target(ev); if (!to) return;
@@ -3230,7 +3295,7 @@ $('tabs').addEventListener('pointerdown', e => {
     send({t: 'move_pane', session: sid, block: source, anchor: to.pane.anchor, side: to.pane.side});
   }
   window.addEventListener('pointermove', move); window.addEventListener('pointerup', end);
-  window.addEventListener('pointercancel', end); window.addEventListener('keydown', cancel); window.addEventListener('blur', end);
+  window.addEventListener('pointercancel', end); window.addEventListener('keydown', cancel); window.addEventListener('blur', end); window.addEventListener('pointerdown', stale, true);
 });
 
 // ---- the three views: phone, tablet and desktop (keys.js `viewMode`, docs/split-layout.md) ----
@@ -3299,6 +3364,7 @@ function phoneShow(screen) {
   document.documentElement.dataset.screen = screen;
   $('list').classList.toggle('open', list);
   workspace.inert = list;
+  if (list && state.pendingNew) state.pendingNew.left = true;
   if (list) { term.blur(); renderTree(); }
   if (focusMoves && keyboardFocus) $(list ? 'rail-heading' : 'ph-title').focus({preventScroll: true});
   updateControls(); requestAnimationFrame(layout);
@@ -3417,16 +3483,20 @@ function openPop(anchor, build, title, focusFirst = true) {
   }
   build(pop);
   pop.hidden = false;
-  if (!sheet) {
-    const r = anchor.getBoundingClientRect(), h = pop.offsetHeight;
-    // Below the button, or above it when it sits low (the phone list's bottom bar).
-    const gap = tools ? 6 : 4;
-    const below = tools || r.bottom + gap + h <= innerHeight || r.top < innerHeight / 2;
-    pop.style.top = Math.round(below ? r.bottom + gap : Math.max(6, r.top - gap - h)) + 'px';
-    pop.style.left = Math.max(6, Math.min(innerWidth - pop.offsetWidth - 6, anchor === $('host-picker') ? r.left : r.right - pop.offsetWidth)) + 'px';
-  }
+  if (!sheet) placePop(anchor);
+  popWidth = innerWidth;
   anchor.setAttribute('aria-expanded', 'true'); popFor = anchor;
   if (focusFirst) pop.querySelector('button:not(:disabled)')?.focus();
+}
+let popWidth = 0;
+function placePop(anchor) {
+  const pop = $('pop'), tools = pop.classList.contains('tools-pop');
+  const r = anchor.getBoundingClientRect(), h = pop.offsetHeight;
+  // Below the button, or above it when it sits low (the phone list's bottom bar).
+  const gap = tools ? 6 : 4;
+  const below = tools || r.bottom + gap + h <= innerHeight || r.top < innerHeight / 2;
+  pop.style.top = Math.round(below ? r.bottom + gap : Math.max(6, r.top - gap - h)) + 'px';
+  pop.style.left = Math.max(6, Math.min(innerWidth - pop.offsetWidth - 6, anchor === $('host-picker') ? r.left : r.right - pop.offsetWidth)) + 'px';
 }
 document.addEventListener('pointerdown', e => {
   if (popFor && !$('pop').contains(e.target) && !popFor.contains(e.target)) closePop(false);
@@ -3453,7 +3523,12 @@ $('pop').addEventListener('keydown', e => {
   const next = e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 : (i + (e.key === 'ArrowDown' ? 1 : -1) + n) % n;
   buttons[next].focus();
 });
-addEventListener('resize', () => { if (popFor) closePop(); });
+// Opening a menu takes the focus, so an Android keyboard closes and the window grows: the menu stays.
+addEventListener('resize', () => {
+  if (!popFor) return;
+  if (innerWidth !== popWidth || !popFor.getClientRects().length) closePop();
+  else if (!$('pop').classList.contains('sheet')) requestAnimationFrame(() => { if (popFor) placePop(popFor); });
+});
 function item(pop, text, on, id) {
   const button = el('button', '', text); button.type = 'button';
   if (!pop.closest('.tools-pop')) button.setAttribute('role', 'menuitem');
@@ -3556,7 +3631,7 @@ function buildTools(pop) {
 }
 function buildToolClipboard(pop) {
   item(pop, 'Copy text…', () => { closePop(); requestCopy(); }, 'pop-copy').disabled = !ready();
-  item(pop, 'Paste…', () => { closePop(); doPaste(); }, 'pop-paste').disabled = !ready() || !canManage();
+  item(pop, 'Paste…', () => { closePop(); focusTerm(); doPaste(); }, 'pop-paste').disabled = !ready() || !canManage();
   const clip = item(pop, 'Text copied in the terminal…', () => { closePop(); copyPendingView = holdView(); try { term.blur(); } catch {} send({t: 'clip'}); }, 'pop-clip');
   clip.disabled = !ready(); clip.title = 'Shows the last text a program such as vim or tmux copied inside the terminal, so you can copy it to your phone';
   clip.append(el('small', 'hint', 'What vim, tmux or similar last copied'));
@@ -3586,7 +3661,7 @@ function buildToolTerminal(pop) {
       else term.focus();
     }, 'pop-key-combos').disabled = !ready() || !canType();
   }
-  item(pop, 'Clear screen', () => { closePop(); if (ready()) send({t: 'term_action', action: 'clear', session: state.current.session, block: state.current.block}); }).disabled = !ready() || !canManage();
+  item(pop, 'Clear screen', () => { closePop(); focusTerm(); if (ready()) send({t: 'term_action', action: 'clear', session: state.current.session, block: state.current.block}); }).disabled = !ready() || !canManage();
   const reset = item(pop, 'Reset terminal…', async () => {
     closePop();
     const held = holdView();                         // the terminal the question is about
@@ -3711,6 +3786,7 @@ function showSettings(anchor) {
   anchor.focus();
   const root = $('settings-body'); root.replaceChildren();
   buildSettings(root);
+  followViewport();                        // the page can still settle after its last resize event
   $('settings-dialog').showModal();
 }
 $('settings-done').onclick = () => $('settings-dialog').close();
@@ -4184,6 +4260,7 @@ function openCopy(text, truncated, fromProgram) {
   const share = $('copy-share'); share.hidden = !navigator.share;
   share.onclick = () => navigator.share({text: copySel ? K.selectedText(copyLines, copySel) : copyFull}).catch(() => {});
   $('copy-close').onclick = () => dlg.close();
+  dlg.onclose = focusTerm;
   renderCopySelection();
   // The terminal's hidden input box must not keep the focus (and the soft keyboard connection): on
   // Android that stops Chrome from offering selection handles on the text below. Give the text the focus.
@@ -4463,7 +4540,7 @@ function fireKeyPress(p) {
   const merged = K.mergeKeyMods(k.mods, state.latched, held);
   p.chord = K.syntheticKey(k.key, merged.mods);
   p.fired = true;
-  state.lastKeyAt = Date.now();
+  showInput(); state.lastKeyAt = Date.now(); clearAlert(state.current.session, state.current.block);
   send({t: 'key', key: p.chord});
   if (merged.usedHeld) markHeldChordsUsed();
   if (merged.usedLatched) clearLatched();
@@ -4737,7 +4814,9 @@ function drawDir() {
   if (!rows.length) list.append(el('div', 'dim xf-empty', q ? 'No names match.' : 'Nothing here.'));
 }
 $('xf-close').onclick = () => $('xferdlg').close();
-$('xferdlg').addEventListener('click', e => { if (e.target === $('xferdlg')) $('xferdlg').close(); });
+let xfPress = null;
+$('xferdlg').addEventListener('pointerdown', e => { xfPress = e.target; });
+$('xferdlg').addEventListener('click', e => { if (e.target === $('xferdlg') && xfPress === $('xferdlg')) $('xferdlg').close(); });
 $('xf-up').onclick = () => listDir(parentOf(xf.dir));
 $('xf-home').onclick = () => listDir('~');
 $('xf-filter').oninput = drawDir;

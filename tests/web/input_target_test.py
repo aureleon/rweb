@@ -1,6 +1,7 @@
 """Input reaches the terminal it is meant for, or says why not. Run with python3 -B tests/web/input_target_test.py."""
 import copy
 import json
+import os
 import unittest
 
 from playwright.sync_api import expect
@@ -12,9 +13,17 @@ class InputTargetTest(fixture.WorkspaceFixture):
     def feed(self, **message):
         self.sockets[0].send(json.dumps(message))
 
+    @property
+    def cdp(self):
+        """Real touches and composition. Chromium only."""
+        if os.getenv('RWEB_BROWSER', 'chromium') != 'chromium':
+            self.skipTest('needs CDP')
+        if getattr(self, 'session', (None,))[0] is not self.page:
+            self.session = (self.page, self.page.context.new_cdp_session(self.page))
+        return self.session[1]
+
     def go(self, view='desktop', width=1360, height=900):
         self.start(view, width, height)
-        self.cdp = self.page.context.new_cdp_session(self.page)
         self.loc('#tree').get_by_role('button', name='Editor', exact=True).click()
         expect(self.loc('#term')).to_contain_text('git status')
         self.page.wait_for_timeout(300)

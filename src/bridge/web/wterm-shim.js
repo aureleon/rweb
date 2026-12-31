@@ -37,18 +37,29 @@ window.makeWtermTerminal = async function (host, {fontSize, wheelSensitivity}) {
   // terminal's own history nothing is done here and the browser scrolls natively. A drag is decided
   // once it has moved 8 px, so a tap still focuses the terminal and opens the keyboard.
   const K = window.RwebKeys;
-  let drag = null;
+  let drag = null, touch = null;
   host.addEventListener('touchstart', e => {
-    drag = e.touches.length === 1 ? {y: e.touches[0].clientY, startY: e.touches[0].clientY, acc: 0, mode: null} : null;
+    drag = e.touches.length === 1 ? {y: e.touches[0].clientY, startY: e.touches[0].clientY, startX: e.touches[0].clientX, acc: 0, mode: null} : null;
+    // A touch belongs to the text it began on. A redraw that takes that text out of the page takes the rest
+    // of the touch with it, so the text itself is listened to as well.
+    touch?.abort();
+    const target = e.target, once = touch = new AbortController();
+    const gone = fn => ev => { if (!host.contains(target)) fn(ev); };
+    signal.addEventListener('abort', () => once.abort(), {once: true, signal: once.signal});
+    target.addEventListener('touchmove', gone(move), {passive: false, signal: once.signal});
+    for (const type of ['touchend', 'touchcancel']) target.addEventListener(type, ev => { gone(end)(ev); once.abort(); }, {passive: true, signal: once.signal});
   }, {passive: true, signal});
-  host.addEventListener('touchmove', e => {
+  const end = () => { drag = null; };
+  const move = e => {
     if (!drag || e.touches.length !== 1) { drag = null; return; }
     const t = e.touches[0], b = wt.bridge;
     if (drag.mode === null) {
-      if (Math.abs(t.clientY - drag.startY) < 8 || !b) return;
+      const dx = Math.abs(t.clientX - drag.startX), dy = Math.abs(t.clientY - drag.startY);
+      if (Math.max(dx, dy) < 8 || !b) return;
+      if (dx > dy) { drag.mode = 'side'; return; }          // a swipe to another pane, not a scroll
       drag.mode = K.dragMode({altScreen: b.usingAltScreen(), mouseTracking: b.mouseTracking() !== 0, scrollable: host.scrollHeight - host.clientHeight > 1});
     }
-    if (drag.mode === 'native') return;
+    if (drag.mode === 'native' || drag.mode === 'side') return;
     e.preventDefault();
     const m = cell(), rh = (m && m.rowHeight) || 17;
     const {rows, rest} = K.dragRows(drag.acc + t.clientY - drag.y, rh);
@@ -67,8 +78,9 @@ window.makeWtermTerminal = async function (host, {fontSize, wheelSensitivity}) {
       } finally { handlers.data = send; }
       if (reports) send(reports);
     } else handlers.data(K.scrollKeys(rows, b.cursorKeysApp()));
-  }, {passive: false, signal});
-  for (const type of ['touchend', 'touchcancel']) host.addEventListener(type, () => { drag = null; }, {passive: true, signal});
+  };
+  host.addEventListener('touchmove', move, {passive: false, signal});
+  for (const type of ['touchend', 'touchcancel']) host.addEventListener(type, end, {passive: true, signal});
 
   // The font size the grid is drawn at now. The page asks for a preferred size; when the grid would
   // be wider than the screen the size is reduced to fit. wterm measures cells and places its typing
@@ -126,7 +138,10 @@ window.makeWtermTerminal = async function (host, {fontSize, wheelSensitivity}) {
       if (!host.contains(ev.target)) return;   // the dialog and the page around it scroll natively
       if (ev.ctrlKey || ev.altKey || ev.metaKey || ev.shiftKey) return;   // modifiers stay wterm's
       const b = wt.bridge;
-      if (!b || !b.mouseTracking()) return;                               // no program mouse: native scroll above
+      // No program mouse: history scrolls natively above. A full-screen program has none, and takes arrows
+      // (`less`, `man`), as other terminals send it.
+      const arrows = !!b && !b.mouseTracking() && b.usingAltScreen();
+      if (!b || !b.mouseTracking() && !arrows) return;
       if (!ev.deltaY || Math.abs(ev.deltaX) > Math.abs(ev.deltaY)) return;
       const f = host.scrollHeight - host.clientHeight;
       if (f > 0 && f - host.scrollTop > 3) return;                        // wterm claims these itself
@@ -136,10 +151,16 @@ window.makeWtermTerminal = async function (host, {fontSize, wheelSensitivity}) {
       rows += -ev.deltaY * unit * wheelSensitivity() / rh;
       ev.preventDefault();
       ev.stopPropagation();
+      if (arrows) {
+        const whole = Math.trunc(rows);
+        if (whole) { rows -= whole; handlers.data(K.scrollKeys(whole, b.cursorKeysApp())); }
+        return;
+      }
       flush(ev.clientX, ev.clientY);
     }, {capture: true, passive: false, signal});
   }
 
+  let followed = -1;                      // where `scrollToBottom` last left the view
   const theme = {base: null, cur: null};
   const term = {
     kind: 'wterm', wt,
@@ -149,11 +170,22 @@ window.makeWtermTerminal = async function (host, {fontSize, wheelSensitivity}) {
     write(data) { writing++; try { wt.write(data); } finally { writing--; } },
     reset() { writing++; try { wt.write('\x1bc'); } finally { writing--; } },
     resize(c, r) { wt.resize(c, r); },
+    // The bottom, or the cursor's row when the screen is taller than its place on the page and mostly empty
+    // (a new shell in a tall pane, above the soft keyboard): its last rows alone would show nothing.
     scrollToBottom() {
-      try { wt._pinnedToBottom = true; } catch {}
-      host.scrollTop = host.scrollHeight;
-      try { wt._scrollToBottom && wt._scrollToBottom(); } catch {}
+      const max = host.scrollHeight - host.clientHeight;
+      let up = 0;
+      try { up = Math.max(0, (wt.rows - wt.bridge.getCursor().row + 1) * cell().rowHeight - host.clientHeight); } catch {}
+      up = Math.min(up, max);
+      try { wt._pinnedToBottom = up === 0; } catch {}
+      host.scrollTop = max - up;
+      try { if (!up && wt._scrollToBottom) wt._scrollToBottom(); } catch {}
       host.dispatchEvent(new Event('scroll'));
+      followed = host.scrollTop;
+    },
+    // The same after output or a resize, unless the person has scrolled away since.
+    followCursor() {
+      if (wt._pinnedToBottom || Math.abs(host.scrollTop - followed) <= 2) term.scrollToBottom();
     },
     dispose() { ac.abort(); try { wt.destroy && wt.destroy(); } catch {} },
     focus() { wt.focus(); },
