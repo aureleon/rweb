@@ -24,6 +24,8 @@ const state = {
   update: null,                           // a newer rweb the bridge found (keys.js `updateVersion`), or null
   version: null,                          // this rweb's version, from the mode frame (keys.js `pageVersion`), or null
   viewGen: 0,                             // raised each time the page shows another terminal, or none (keys.js `holdView`)
+  openGen: 0,                             // the same, but not raised by a reconnect (see `sameView`)
+  hostLost: null,                         // the id of `current`'s host while that host is away (see `case 'tree'`)
   tokenMode: K.tokenModeFromPath(location.pathname),   // SSH tunnel (page under /s/<id>/, or `auth: "token"`); see `dropped`
   link: K.LINK_START,                     // {phase, why} of keys.js `linkStep`; loading the page is the first request
   retryTimer: 0,                          // Tailscale mode's backoff before the next connection
@@ -58,7 +60,7 @@ const state = {
   themeMode: K.normalizeThemeMode(LS.get('themeMode', 'rex')),
   rexTheme: null,                         // latest live `theme` frame from Rex
 };
-const link = {lastRx: performance.now(), healthy: false};
+const link = {lastRx: performance.now(), since: performance.now(), healthy: false};   // `since`: when this connection was started
 
 // ---- the terminal ----
 // Two terminals can draw the screen. xterm.js is the default. wterm (the one Ovis uses) draws
@@ -295,8 +297,12 @@ term.onBinary(d => { d = K.stripReplies(d); if (d && canType()) send({t: 'in', d
 // its terminal, and the bridge refuses one that is not for the terminal it has open.
 const multi = {pending: null, timer: 0};
 function forgetPaste() { multi.pending = null; clearTimeout(multi.timer); }
-function holdView() { return K.holdView(state.current, state.viewGen); }
+function holdView() { const v = K.holdView(state.current, state.viewGen); return v && {...v, open: state.openGen}; }
 function stillView(held) { return K.stillView(held, state.current, state.viewGen); }
+// The same terminal, never left, though the connection may have dropped and come back since. For what the
+// person has in hand (a draft, a picked file, an open picker) and sends themselves; what was waiting for
+// an answer from the old connection needs `stillView`.
+function sameView(held) { return !!held && held.open === state.openGen && sameTerm(held, state.current); }
 const VIEW_CHANGED = 'Not sent: the terminal on screen changed';
 function sendPaste(text, held) {
   const d = K.cleanPaste(text || '');
@@ -333,7 +339,7 @@ async function askMultiline(msg) {
     return $('ml-cancel');
   });
   if (r !== 'yes') return;
-  if (!stillView(p.view)) { notice(VIEW_CHANGED); return; }
+  if (!sameView(p.view)) { notice(VIEW_CHANGED); return; }
   if (!canType()) { notice(whyNot()); return; }
   send({t: 'paste', d: p.d, force: true, session: p.view.session, block: p.view.block});
 }
@@ -1007,7 +1013,7 @@ async function toggleDesktopNotify() {
   }
 }
 function renderStatus() {
-  if ($('find-dialog').open && !stillView(findView)) $('find-dialog').close();
+  if ($('find-dialog').open && !sameView(findView)) $('find-dialog').close();
   const dot = $('dot');
   let cls = 'good', label = 'connected', banner = null, bad = false;
   const waiting = state.link.phase === 'waiting';
@@ -1015,7 +1021,7 @@ function renderStatus() {
   else if (!state.ws || state.ws.readyState !== 1) { cls = 'warn'; label = 'reconnecting'; banner = 'Reconnecting…'; }
   else if (!link.healthy) { cls = 'warn'; label = 'connection stalled'; banner = 'Connection stalled: typing is paused until it recovers.'; }
   else if (!state.rexUp) { cls = 'bad'; label = 'Rex unreachable'; banner = 'Rex is not reachable. This page will reconnect when it is back.'; bad = true; }
-  else if (state.current && !sessionOnline(state.current.session)) { cls = 'warn'; label = 'Session unavailable'; banner = 'The selected session is unavailable. Pick a terminal from the list.'; }
+  else if (state.current && !sessionOnline(state.current.session)) { cls = 'warn'; label = 'Session unavailable'; banner = state.hostLost ? `${hostLabel(state.hostLost)} is offline. This terminal reopens when it is back.` : 'The selected session is unavailable. Pick a terminal from the list.'; }
   else if (state.observe) { banner = state.locked ? 'View only (locked by the server): nothing you do here changes anything.' : 'View only: typing and changes are off.'; }
   else if (state.exited !== null) { banner = `The program in this terminal exited (${state.exited}).`; }
   dot.className = 'dot ' + cls; dot.setAttribute('aria-label', label); dot.title = label;
@@ -1023,7 +1029,8 @@ function renderStatus() {
   const b = $('banner'); b.hidden = banner === null; $('banner-text').textContent = banner || ''; b.className = bad ? 'bad' : '';
   $('banner-act').hidden = !waiting;
   $('list-reconnect').hidden = !waiting;
-  const rail = $('list-health'); rail.hidden = available() || !state.haveTree && !waiting;
+  updateWriteDialogs();
+  const rail = $('list-health'); rail.hidden = available() || !state.haveTree && !state.tree.length && !waiting;
   rail.textContent = rail.hidden ? '' : label + ' · changes not sent';
   updateControls();
   if (state.uiWritable !== canManage() || state.uiAvailable !== available()) {
@@ -1032,7 +1039,6 @@ function renderStatus() {
     if (lostWrite) {
       dropGestures();
       closePop();
-      for (const id of ['dlg', 'mldlg', 'pastedlg']) if ($(id).open) $(id).close();
       forgetPaste(); state.pendingSize = null; state.pendingNew = null;
       state.writeGen++;
     }
@@ -1100,7 +1106,7 @@ function connect() {
   // passed keys.js `looksLikeRweb`.
   state.linkChecked = !state.tokenMode;
   const restore = () => { if (state.wantObserve) send({t: 'observe', on: true}); if (state.current) { startRestore(); send({t: 'open', session: state.current.session, block: state.current.block}); } };
-  link.lastRx = performance.now(); link.healthy = false; renderStatus();
+  link.lastRx = link.since = performance.now(); link.healthy = false; renderStatus();
   ws.onopen = () => {
     if (!mine()) return;
     state.retry = 500; link.lastRx = performance.now();
@@ -1152,9 +1158,24 @@ function connect() {
   };
 }
 setInterval(() => send({t: 'ping'}), 3000);
+// A browser runs a hidden page's timers as seldom as once a minute. A check that comes late has not been
+// listening, so the silence is its own: ask again and give the answer its time.
+const CONNECT_MAX_MS = 12000;
+function lateTimer(period) {
+  let last = performance.now();
+  return () => { const now = performance.now(), late = now - last > period + 2000; last = now; return late; };
+}
+const watchLate = lateTimer(1000);
 setInterval(() => {
-  const ws = state.ws;
-  if (!ws || ws.readyState !== 1) return;
+  const ws = state.ws, late = watchLate();
+  if (!ws) return;
+  if (late) { link.lastRx = link.since = performance.now(); send({t: 'ping'}); return; }
+  // Neither accepted nor refused (a phone that changed networks): give it up like a refused one.
+  if (ws.readyState === 0 && performance.now() - link.since > CONNECT_MAX_MS) {
+    state.ws = null; try { ws.close(); } catch {}
+    renderStatus(); dropped(state.retry); return;
+  }
+  if (ws.readyState !== 1) return;
   const quiet = performance.now() - link.lastRx;
   if (quiet > 5000 && link.healthy) { link.healthy = false; renderStatus(); }
   if (quiet > 8000) {
@@ -1191,8 +1212,21 @@ function handleMessage(m) {
       if (previousHost && previousHost !== previousLocal && !selected) {
         const edit = state.hostRequest;
         showHostUnavailable(previousHost.name, edit?.action === 'edit' && edit.host === selectedHost && edit.endpointChanged);
-      } else if (multiHost() && selected?.down) {
-        closePop(); clearView('Sessions unavailable'); notice(selected.name + ' is offline');
+      } else if (multiHost() && selected?.down && state.current) {
+        // Its sessions leave the tree with it. Keep the terminal on screen, and open it again when it returns.
+        closePop(); dropGestures(); state.hostLost = selectedHost; state.opened = false;
+        notice(selected.name + ' is offline'); renderStatus();
+      } else if (state.hostLost && state.current) {
+        const lost = hostById(state.hostLost);
+        if (!lost) showHostUnavailable('');
+        else if (!lost.down && state.haveTree) {
+          state.hostLost = null;
+          if (knownInTree(state.current.session, state.current.block)) {
+            state.scrollToBottom = state.awaitSnapshot = true;
+            startRestore(); send({t: 'open', session: state.current.session, block: state.current.block});
+          } else { showEmpty('That terminal was closed.'); notice('That terminal was closed.'); }
+        }
+        renderStatus();
       }
       renderManagedHosts();
       renderAll(); maybeRestore();
@@ -1247,7 +1281,7 @@ function handleMessage(m) {
       // Once per open: the bridge also says `opened` with every redraw and resize.
       if (state.focusOpened && !fromAlert) focusTerm();
       state.focusOpened = false;
-      pumpUploads();
+      pumpUploads(); resumeFiles();
       break;
     case 'peek': if (typeof m.session === 'string' && typeof m.block === 'string') showPeek(m); break;
     case 'theme': if (ready()) applyTheme(m); break;
@@ -1418,7 +1452,7 @@ function showHostUnavailable(name, changed) {
 function clearView(text) {
   dropGestures();
   state.info = null; renderInfo(); forgetPaste(); stopRestore(); copyPendingView = null;
-  state.pendingNew = null; state.current = null; state.opened = false; state.openedFromAlert = false; state.exited = null; state.viewGen++;
+  state.pendingNew = null; state.current = null; state.opened = false; state.openedFromAlert = false; state.exited = null; state.viewGen++; state.openGen++; state.hostLost = null;
   if (split.pendingSwitch) { clearTimeout(split.pendingSwitch.timer); split.pendingSwitch = null; }
   state.awaitSnapshot = false; state.scrollToBottom = false;
   dropForeignUploads();
@@ -2479,6 +2513,8 @@ function updateControls() {
     else filesTab.setAttribute('aria-describedby', empty.id);
     if (popFor === $('more') && [download, upload].includes(focused) && (focused.hidden || focused.disabled)) filesTab.focus();
   }
+  for (const id of ['pop-copy', 'pop-clip', 'pop-find']) if ($(id)) $(id).disabled = !ready();
+  if ($('pop-paste')) $('pop-paste').disabled = !ready() || !canManage();
   const fit = $('pop-fit'); if (fit) fit.disabled = !ready() || !canManage();
   const ro = $('pop-ro'); if (ro) { ro.setAttribute('aria-pressed', String(state.observe)); ro.disabled = !canToggleObserve; ro.textContent = state.locked ? 'View only (locked by the server)' : 'View only'; }
   const hi = $('pop-hist'); if (hi) hi.disabled = !ready() || state.historyRows === 0;
@@ -2497,7 +2533,7 @@ function openBlock(session, block, restoring, fromAlert) {
   const prevCurrent = state.current;
   const sameSplit = split.live && prevCurrent && prevCurrent.session === session && prevCurrent.block !== block && split.views.has(block);
   state.pendingNew = null;
-  state.current = {session, block}; state.opened = false; state.openedFromAlert = !!fromAlert; state.exited = null; state.viewGen++; setTabLast(state.current); LS.set('last', state.current);
+  state.current = {session, block}; state.opened = false; state.openedFromAlert = !!fromAlert; state.exited = null; state.viewGen++; state.openGen++; state.hostLost = null; setTabLast(state.current); LS.set('last', state.current);
   rememberHostTerm(host || hostId(state.hosts[0]) || '', state.current);
   state.info = null; renderInfo();
   const existingAlert = state.alerts.get(K.alertKey(session, block));
@@ -2944,10 +2980,12 @@ function closePaneView(v) {
   v.host.remove();
   if (split.views.get(v.bid) === v) split.views.delete(v.bid);
 }
+const paneWatchLate = lateTimer(3000);
 setInterval(() => {
-  const now = performance.now();
+  const now = performance.now(), late = paneWatchLate();
   for (const v of split.views.values()) {
     if (!v.ws) continue;
+    if (late) { v.lastRx = now; if (v.awaitSnapshot !== null) v.awaitSnapshot = now; }
     if (now - v.lastRx > 8000 || v.awaitSnapshot !== null && now - v.awaitSnapshot > 8000) v.ws.close();
     else if (v.checked && v.ws.readyState === 1) v.ws.send('{"t":"ping"}');
   }
@@ -3591,13 +3629,14 @@ function startFindPages(view) {
   const received = e => { if (typeof e.data !== 'string' || cols !== term.cols || rows !== term.rows) changed(); };
   ws?.addEventListener('message', received);
   const parsed = term.onWriteParsed?.(changed);
-  p.dispose = () => { ws?.removeEventListener('message', received); parsed?.dispose(); clearTimeout(p.timer); };
+  ws?.addEventListener('close', changed);
+  p.dispose = () => { ws?.removeEventListener('close', changed); ws?.removeEventListener('message', received); parsed?.dispose(); clearTimeout(p.timer); };
   findView = view; readFindPage(true);
 }
 function stopFindPages() { findPage?.dispose(); findPage = null; }
 function readFindPage(initial) {
   const p = findPage;
-  if (!p || p.stale || !stillView(findView)) return;
+  if (!p || p.stale || !sameView(findView)) return;
   const end = p.first;
   let first = end, cells = 0;
   while (first > 0 && end - first < 500) {
@@ -3610,7 +3649,7 @@ function readFindPage(initial) {
   const lines = [];
   let row = first, line = '';
   function readChunk() {
-    if (findPage !== p || p.stale || !stillView(findView) || !initial && !$('find-dialog').open) return;
+    if (findPage !== p || p.stale || !sameView(findView) || !initial && !$('find-dialog').open) return;
     let budget = 4096;
     while (row < end && (initial || budget > 0)) {
       const r = p.buf.line(row);
@@ -3658,7 +3697,7 @@ $('find-query').onkeydown = e => {
 $('find-prev').onclick = () => moveFindHit(-1);
 $('find-next').onclick = () => moveFindHit(1);
 $('find-older').onclick = () => readFindPage(false);
-$('find-restart').onclick = () => { if (stillView(findView)) startFindPages(findView); };
+$('find-restart').onclick = () => { if (ready() && sameView(findView)) startFindPages(findView); };
 $('find-close').onclick = () => $('find-dialog').close();
 $('find-dialog').onclose = () => {
   if ($('find-dialog').open) return;
@@ -3993,6 +4032,24 @@ $('tabsel').onclick = () => openPop($('tabsel'), pop => {
 });
 
 // ---- dialogs (in the page, so nothing depends on the browser's own pop-ups) ----
+// A question whose answer changes something stays open with its draft while the connection is away, and
+// says why it cannot be answered yet. In token mode only the person may reconnect, so the button is here.
+function updateWriteDialogs() {
+  for (const [id, button] of [['dlg', 'dlg-ok'], ['mldlg', 'ml-ok'], ['pastedlg', 'paste-send']]) {
+    const dlg = $(id); if (!dlg.open) continue;
+    const blocked = dlg.dataset.reads !== '1' && !(id === 'dlg' ? canManage() : canType() && ready());
+    $(button).disabled = blocked;
+    let note = dlg.querySelector('.dlg-wait');
+    if (!note) {
+      note = el('p', 'dlg-wait dim'); note.setAttribute('role', 'status');
+      const again = el('button', '', 'Reconnect'); again.type = 'button'; again.onclick = reconnectNow;
+      note.append(el('span'), again); dlg.querySelector('.buttons').before(note);
+    }
+    note.hidden = !blocked;
+    note.lastChild.hidden = state.link.phase !== 'waiting';
+    note.firstChild.textContent = !blocked ? '' : state.observe && available() ? 'View only is on.' : 'Not connected. Nothing here is lost.';
+  }
+}
 function dialogResult(dlg, setup) {
   if (dlg.open) return Promise.resolve(null);        // already showing another question
   return new Promise(resolve => {
@@ -4003,11 +4060,12 @@ function dialogResult(dlg, setup) {
     dlg.addEventListener('close', () => resolve(value), {once: true});
     dlg.showModal();
     focus.autofocus = false;
+    updateWriteDialogs();
   });
 }
 function ask({title, label, value, ok, optional}) {
   if (!canManage()) { notice(whyNot()); return Promise.resolve(null); }
-  const dlg = $('dlg'), inp = $('dlg-input');
+  const dlg = $('dlg'), inp = $('dlg-input'); dlg.dataset.reads = '';
   return dialogResult(dlg, done => {
     $('dlg-title').textContent = title; $('dlg-msg').textContent = ''; $('dlg-msg').hidden = true;
     $('dlg-label').textContent = label; $('dlg-label').hidden = false; inp.hidden = false; inp.value = value || '';
@@ -4020,7 +4078,7 @@ function ask({title, label, value, ok, optional}) {
 }
 async function confirmAction({title, message, ok, mutates = true}) {
   if (mutates && !canManage()) { notice(whyNot()); return false; }
-  const dlg = $('dlg');
+  const dlg = $('dlg'); dlg.dataset.reads = mutates ? '' : '1';
   const r = await dialogResult(dlg, done => {
     $('dlg-title').textContent = title; $('dlg-msg').textContent = message; $('dlg-msg').hidden = false;
     $('dlg-label').hidden = true; $('dlg-input').hidden = true;
@@ -4034,7 +4092,10 @@ async function confirmAction({title, message, ok, mutates = true}) {
 
 // ---- copy and paste ----
 let copyPendingView = null;
-function requestCopy() { copyPendingView = holdView(); try { term.blur(); } catch {} send({t: 'text'}); }
+function requestCopy() {
+  copyPendingView = holdView(); try { term.blur(); } catch {}
+  if (!send({t: 'text'})) { copyPendingView = null; notice('Not connected: nothing to copy yet'); }
+}
 let copyFull = '', copyLines = [], copySel = null, copyNative = false;
 function copyToClipboard(text) {
   // The clipboard API needs a secure page and a user action; the old way is the fallback.
@@ -4162,7 +4223,7 @@ async function doPaste() {
     dlg.querySelector('form').onsubmit = e => { e.preventDefault(); done(ta.value); };
     return ta;
   });
-  if (r && gen === state.writeGen) sendPaste(r, held);
+  if (r) sendPaste(r, sameView(held) ? holdView() : held);
 }
 
 // ---- the key row ----
@@ -4553,16 +4614,19 @@ function stopUploadsForObserve() {
 }
 function handleUploadSocketClose() {
   clearTimeout(xf.retry); xf.retry = 0;
-  const act = K.uploadOnSocketClose({hasXhr: !!xf.xhr, hasCurrent: !!xf.current, queueLen: xf.queue.length});
+  // Files picked while the connection was away were never asked for on it: they keep waiting.
+  const waiting = xf.queue.filter(u => u.waiting);
+  const act = K.uploadOnSocketClose({hasXhr: !!xf.xhr, hasCurrent: !!xf.current, queueLen: xf.queue.length - waiting.length});
   if (act.dropCurrent) xf.current = null;
   else if (xf.current) xf.current.socketClosed = true;
-  if (act.dropQueue) xf.queue = [];
+  if (act.dropQueue) xf.queue = waiting;
   if (act.notice) notice(act.notice);
+  if ($('xferdlg').open) { $('xf-list').setAttribute('aria-busy', 'false'); xfNote('Not connected. The folder is listed again when the connection is back.'); }
 }
 function dropForeignUploads() {
   if (!xf.queue.length) return false;
   const keep = [], drop = [];
-  for (const u of xf.queue) (u && stillView(u.view) ? keep : drop).push(u);
+  for (const u of xf.queue) (u && sameView(u.view) ? keep : drop).push(u);
   if (!drop.length) return false;
   xf.queue = keep;
   notice('Upload stopped: you switched terminals');
@@ -4601,9 +4665,16 @@ function xfNote(text) { $('xf-note').textContent = text || ''; }
 // The picker is for the terminal on screen when it was opened (`xf.view`): it lists and downloads
 // through that terminal, and is closed if another is on screen by the time something in it is asked.
 function xfAsk(msg) {
+  if (sameView(xf.view) && !stillView(xf.view)) xf.view = holdView();
   if (!stillView(xf.view)) { if ($('xferdlg').open) $('xferdlg').close(); notice(VIEW_CHANGED); return false; }
   if (!canType()) { xfNote(whyNot()); return false; }
   return send({...msg, session: xf.view.session, block: xf.view.block});
+}
+// The terminal is back after a reconnect: the open picker lists its folder again.
+function resumeFiles() {
+  if (!$('xferdlg').open || !sameView(xf.view) || stillView(xf.view)) return;
+  xf.view = holdView();
+  listDir(xf.wanted ? xf.wanted.path : xf.dir);
 }
 function openFiles() {
   xf.view = holdView(); if (!xf.view) return;
@@ -4690,7 +4761,7 @@ function onXfer(m) {
   } else if (m.kind === 'upload' && xf.current) {
     // The token is good only for the view of the terminal it was asked for; the page has switched since.
     if (xf.current.cancelled || state.observe) { xf.current = null; return pumpUploads(); }
-    if (!stillView(xf.current.view)) { xf.current = null; return pumpUploads(true); }
+    if (!sameView(xf.current.view)) { xf.current = null; return pumpUploads(true); }
     putFile(xf.current.file, m.token);
   }
 }
@@ -4700,22 +4771,26 @@ $('upfile').onchange = e => {
   xf.pick = null;
   const files = [...e.target.files];
   e.target.value = '';
-  if (!files.length || !view || !canType()) return;
-  if (!stillView(view)) { notice(VIEW_CHANGED); return; }
-  for (const file of files) xf.queue.push({file, term: {session: view.session, block: view.block}, view});
+  if (!files.length || !view) return;
+  if (!sameView(view)) { notice(VIEW_CHANGED); return; }
+  if (state.observe) { notice(whyNot()); return; }
+  const waiting = !canType() || !ready();
+  for (const file of files) xf.queue.push({file, term: {session: view.session, block: view.block}, view, waiting});
+  if (waiting) notice('Not connected: the upload starts when the connection is back');
   pumpUploads();
 };
+$('upfile').addEventListener('cancel', () => { xf.pick = null; });
 // `stopped`: an upload was already dropped for another terminal (say so even if none is queued).
 function pumpUploads(stopped) {
   if (xf.current || xf.retry) return;
   if (xf.queue.length) {
     const keep = [], drop = [];
-    for (const u of xf.queue) (u && stillView(u.view) ? keep : drop).push(u);
+    for (const u of xf.queue) (u && sameView(u.view) ? keep : drop).push(u);
     if (drop.length) { xf.queue = keep; stopped = true; }
   }
   if (stopped) notice('Upload stopped: you switched terminals');
   if (!xf.queue.length || !canType()) return;
-  xf.current = xf.queue.shift();
+  xf.current = xf.queue.shift(); xf.current.waiting = false;
   send({t: 'ul', name: xf.current.file.name, size: xf.current.file.size, session: xf.current.term.session, block: xf.current.term.block});
 }
 // The bridge refused the upload waiting for its token. Refused for the rate, the file goes back to the

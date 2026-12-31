@@ -26,4 +26,4 @@ owner's machines, tailnet, accounts or private repositories goes here (AGENTS.md
 
 ## Handoff
 
-Work is on `wt/stuck-key`, not merged or pushed. Lost releases no longer leave a key held, and input now reaches the terminal it is meant for or says why not (`tests/web/input_target_test.py`). All `tests/web` Python suites and `keys.test.mjs` passed in Chromium with emulated touch and composition; no WebKit, simulator, phone or real Rex run. In progress on the same branch: state lost on brief connection drops, then layout and scrolling.
+Work is on `wt/stuck-key`, not merged or pushed. Done: lost releases, input reaching the right terminal (`tests/web/input_target_test.py`), and state kept across brief connection drops (`tests/web/reconnect_test.py`). All `tests/web` Python suites and `keys.test.mjs` passed in Chromium with emulated touch; no WebKit, simulator, phone or real Rex run. In progress on the same branch: layout and scrolling.

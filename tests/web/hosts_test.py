@@ -142,7 +142,9 @@ class HostsTest(fixture.WorkspaceFixture):
         self.loc('#new-session').click()
         self.tree['hosts'][1]['down'] = True
         self.feed(**self.tree)
-        expect(self.loc('#pane')).to_be_hidden()
+        # The terminal stays on screen for when the host is back; nothing can be typed until then.
+        expect(self.loc('#banner')).to_contain_text('builder is offline')
+        self.assertFalse(self.page.evaluate('rweb.state.opened'))
         self.loc('#dlg-ok').click()
         expect(self.loc('#new-session')).to_be_disabled()
         self.choose('studio')

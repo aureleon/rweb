@@ -820,6 +820,7 @@ dialog input, dialog textarea {
   border-radius: 7px;
   padding: 8px 10px;
 }
+.dlg-wait { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 12px 0 0; }
 .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 #dlg-ok, #paste-send { background: var(--fg); border-color: var(--fg); color: var(--term-bg); font-weight: 600; }
 #dlg-ok.danger, #ml-ok.danger { background: var(--bad); border-color: var(--bad); color: #fff; font-weight: 600; }

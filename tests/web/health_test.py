@@ -66,20 +66,26 @@ class HealthTest(unittest.TestCase):
         expect(self.loc('#crumb-term')).to_have_text('Unit tests')
         self.assertIn((0, {'t': 'open', 'session': 's2', 'block': 'b4'}), self.frames)
 
-    def test_phone_disconnect_cancels_create(self):
+    def test_phone_disconnect_keeps_the_create_draft(self):
         self.control('phone')
         self.mode(0)
         self.emit(0, t='tree', sessions=fixture.SESSIONS)
         self.loc('#new-session').click()
-        self.loc('#dlg-input').fill('Not sent')
+        self.loc('#dlg-input').fill('Kept')
         self.sockets[0].close()
-        expect(self.loc('#dlg')).to_be_hidden()
-        expect(self.loc('#new-session')).to_be_disabled()
-        self.loc('#list-reconnect').click()
-        expect(self.loc('#list-reconnect')).to_be_hidden()
-        self.mode(1)
-        expect(self.loc('#new-session')).to_be_enabled()
+        expect(self.loc('#dlg-ok')).to_be_disabled()
+        expect(self.loc('#dlg .dlg-wait')).to_contain_text('Not connected')
+        self.loc('#dlg-input').press('Enter')
         self.assertFalse(any(m['t'] == 'new_session' for _, m in self.frames))
+        # Token mode reconnects only when asked, and the dialog covers the page's own button.
+        self.loc('#dlg').get_by_role('button', name='Reconnect').click()
+        self.mode(1)
+        expect(self.loc('#dlg-ok')).to_be_enabled()
+        expect(self.loc('#dlg .dlg-wait')).to_be_hidden()
+        self.loc('#dlg-ok').click()
+        expect(self.loc('#dlg')).to_be_hidden()
+        self.page.wait_for_timeout(100)
+        self.assertIn((1, {'t': 'new_session', 'label': 'Kept'}), self.frames)
 
     def test_rex_down_gates_actions_on_open_socket(self):
         self.control()
