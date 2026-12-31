@@ -26,4 +26,4 @@ owner's machines, tailnet, accounts or private repositories goes here (AGENTS.md
 
 ## Handoff
 
-Key bar, paste and joystick pointers are now dropped when no finger is left or a new first finger lands, so a lost `pointerup` no longer leaves Tab held and `--vh` frozen. Work is on `wt/stuck-key`, not merged or pushed. All `tests/web` Python suites and `keys.test.mjs` passed in Chromium. The cause of the lost release on the owner's phone is not reproduced; no simulator or phone run. Next: confirm on the phone.
+Work is on `wt/stuck-key`, not merged or pushed. Lost releases no longer leave a key held, and input now reaches the terminal it is meant for or says why not (`tests/web/input_target_test.py`). All `tests/web` Python suites and `keys.test.mjs` passed in Chromium with emulated touch and composition; no WebKit, simulator, phone or real Rex run. In progress on the same branch: state lost on brief connection drops, then layout and scrolling.

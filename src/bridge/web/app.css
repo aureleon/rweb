@@ -216,6 +216,9 @@ button.icon { width: 32px; height: 32px; min-width: 32px; padding: 0; border: 1p
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
+/* Its place is kept while nothing needs attention: a list that moved as the bar came and went put
+   another terminal under the finger. */
+#attention-toggle[hidden] { display: grid !important; visibility: hidden; }
 #attention-toggle[aria-pressed="true"] { color: var(--fg); background: var(--selected); }
 .status-summary { display: block; color: var(--dim); font-size: 11px; line-height: 1.6; }
 .status-part { white-space: nowrap; }
@@ -924,7 +927,7 @@ dialog input, dialog textarea {
   border-color: var(--banner-line);
 }
 :root:not([data-view="phone"]):has(#tabrow:not([hidden])) #notice.alert-toast {
-  left: auto; top: auto; right: 16px; bottom: 16px; transform: none;
+  left: auto; top: auto; right: 16px; bottom: calc(16px + var(--keys-height, 0px)); transform: none;
 }
 /* On the phone the toast anchors left and stays narrow, so its Open button never sits on top of
    the identity row's New session button. */

@@ -19,6 +19,7 @@ let dbgOn = false;
 
 const state = {
   ws: null, retry: 500, observe: false, locked: false, rexUp: false,
+  wantObserve: false,                     // View only was chosen in this tab: asked for again on every connection
   haveTree: false, firstCreate: null, uiWritable: null, writeGen: 0,
   update: null,                           // a newer rweb the bridge found (keys.js `updateVersion`), or null
   version: null,                          // this rweb's version, from the mode frame (keys.js `pageVersion`), or null
@@ -34,6 +35,7 @@ const state = {
   hostRequest: null,
   hostEdit: null,
   opened: false,                          // the bridge confirmed it shows `current` (see `ready`)
+  focusOpened: false,                     // focus the terminal when its `opened` arrives (see `openBlock`)
   openedFromAlert: false,                 // true when switched via an alert toast (wait for `opened`, no auto-focus)
   cols: 80, rows: 24, historyRows: 0,
   soft: false,                            // a soft keyboard is in use
@@ -74,7 +76,7 @@ const kind = K.pickTerm(new URLSearchParams(location.search).get('term'), LS.get
 const loadScript = src => new Promise((ok, no) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => no(new Error('could not load ' + src)); document.head.append(s); });
 let term = null, fitAddon = null, termKind = 'xterm', startupNote = null;
 // The live split's state (see "S4" below); here because layout and the theme read it from the start.
-const split = {live: false, win: null, enlarged: null, zoomSeen: new Set(), views: new Map(), sizes: new Map(), body: null, why: '', pendingSwitch: null, lastWindow: null};
+const split = {live: false, win: null, enlarged: null, enlargedMin: null, shown: null, zoomSeen: new Set(), views: new Map(), sizes: new Map(), body: null, why: '', pendingSwitch: null, lastWindow: null};
 let wtermPaste = () => {};                // set to sendPaste once the page is ready
 if (kind === 'wterm') {
   try {
@@ -101,6 +103,7 @@ if (kind === 'wterm') {
       try { term.dispose(); } catch {} $('term').replaceChildren(); $('term').classList.remove('rweb-wterm'); throw new Error('wterm: cannot take over committed text on this build');
     }
     const committing = orig => function (ev) {
+      if (ev?.type === 'compositionend') compositionEnds++;
       // A touch Backspace: wterm sends DEL (or the program's key encoding) through onData; not text.
       if (ev && ev.inputType === 'deleteContentBackward' && this.touchPrimary) return orig.call(this, ev);
       const typed = this.onData, asPaste = !!ev && K.isPasteInput(ev.inputType);
@@ -204,6 +207,16 @@ function send(obj) {
   if (state.ws?.readyState !== 1 || !state.linkChecked) return false;
   state.ws.send(JSON.stringify(obj)); return true;
 }
+// View only is a promise not to type: the bridge starts each connection writable, so the choice is kept
+// for this tab and holds from the first frame of a new connection, before the bridge has answered.
+try { state.wantObserve = sessionStorage.getItem('rweb.observe') === '1'; } catch {}
+function toggleObserve() {
+  if (state.locked) return;
+  const on = !state.observe;
+  if (!send({t: 'observe', on})) return;
+  state.wantObserve = on;
+  try { sessionStorage.setItem('rweb.observe', on ? '1' : '0'); } catch {}
+}
 // `opened`: the bridge has said it shows state.current (an `opened` for it arrived). Until then the
 // bridge may still be on the terminal shown before, so nothing is typed and its output is not drawn.
 function ready() { return !!state.current && state.opened; }
@@ -257,7 +270,7 @@ term.onData(d => {
   if (suppressXtermFocus > 0 && (d === '\x1b[I' || d === '\x1b[O')) return;
   d = K.stripReplies(d);                    // never type a terminal's answer to a program's question
   if (!d) return;
-  if (!canType()) { if (state.current && !link.healthy) notice(whyNot()); return; }
+  if (!canType()) { if (state.current && !PASSIVE_INPUT_RE.test(d)) notice(whyNot()); return; }
   if (d === '\r') softReset();                       // a new line starts: forget what was typed
   const key = d === '\r' ? 'enter' : d === '\x7f' ? 'backspace' : '';
   if (key && sendSoftChord('', key)) return;
@@ -378,7 +391,28 @@ $('term').addEventListener('beforeinput', e => {
 // the last Enter, and every change to it is mirrored to the shell at once (delete what went,
 // type what came). The shell's own echo is then the only display, as with a desktop keyboard.
 const soft = {on: termKind === 'xterm' && matchMedia('(pointer: coarse)').matches, prev: '', composing: false};
-function softReset() { soft.prev = ''; if (term.textarea && term.textarea.value !== '') term.textarea.value = ''; }
+function softReset() {
+  soft.prev = '';
+  const inp = termKind === 'wterm' && term.wt?.input;
+  if (inp?.resetInputValue) inp.resetInputValue();       // keeps the placeholder a soft Backspace needs
+  else if (term.textarea && term.textarea.value !== '') term.textarea.value = '';
+}
+// A keyboard may still hold the word being composed. Type it (to the terminal it was written for) before
+// a key bar key or a switch, or the key overtakes the word and the box is left composing for good.
+// Losing focus ends a composition in every browser; the keyboard stays up, as it is given back at once.
+let compositionEnds = 0;
+function settleComposition() {
+  const inp = termKind === 'wterm' && term.wt?.input;
+  if (!inp?.composing) return;
+  const ta = inp.textarea, text = ta.value.replace(/\u200B/g, ''), before = compositionEnds;
+  ta.blur();
+  if (compositionEnds === before && text && ready() && canType()) {
+    if (K.commitIsPaste(text)) sendPaste(text); else if (!sendSoftChord(text)) send({t: 'in', d: text});
+  }
+  inp.composing = false;
+  softReset();
+  ta.focus({preventScroll: true});
+}
 function softSync(inputType) {
   const ta = term.textarea, now = ta.value;
   const prev = soft.prev, e = K.editsBetween(prev, now);
@@ -477,7 +511,8 @@ for (const type of ['keydown', 'keyup']) {
     }
   }, true);
 }
-term.attachCustomKeyEventHandler(e => {
+term.attachCustomKeyEventHandler(terminalKey);
+function terminalKey(e) {
   if (e.type !== 'keydown' && e.type !== 'keyup') return false;
   const deviceMods = {shift: e.shiftKey, ctrl: e.ctrlKey, alt: e.altKey, super: e.metaKey};
   const key = K.snake(e.code || '') || (e.ctrlKey || e.altKey || e.metaKey ? K.keyFromText(e.key) : '');
@@ -505,9 +540,9 @@ term.attachCustomKeyEventHandler(e => {
     }
     e.preventDefault(); return false;
   }
-  if (!canType()) { if (e.type === 'keydown' && state.current && !link.healthy) notice(whyNot()); return false; }
-  const action = e.type === 'keyup' ? 'release' : (e.repeat ? 'repeat' : 'press');
   const isModifier = ['Alt', 'AltGraph', 'Control', 'Meta', 'Shift'].includes(e.key);
+  if (!canType()) { if (e.type === 'keydown' && state.current && !isModifier) notice(whyNot()); return false; }
+  const action = e.type === 'keyup' ? 'release' : (e.repeat ? 'repeat' : 'press');
   let chord = previous;
   if (!chord) {
     const useVirtual = action === 'press' && !isModifier && hasVirtual;
@@ -527,7 +562,24 @@ term.attachCustomKeyEventHandler(e => {
   send({t: 'key', key: {...chord, action}});
   e.preventDefault();
   return false;
+}
+// Selecting text, or a click beside the text, leaves the keyboard with the page body. What is typed next
+// is still for the terminal that had it, until something else takes the focus.
+let termHadFocus = false;
+document.addEventListener('focusin', e => { termHadFocus = $('term').contains(e.target); });
+document.addEventListener('keydown', e => {
+  if (e.target !== document.body || !termHadFocus || e.defaultPrevented || !state.current || popFor || $('pane').hidden ||
+      document.querySelector('dialog[open]') || e.key === 'F6' || ['Alt', 'AltGraph', 'Control', 'Meta', 'Shift'].includes(e.key)) return;
+  if (e.metaKey || e.ctrlKey && e.key.toLowerCase() === 'v') {      // the browser's own, but a paste needs a target
+    if (e.key.toLowerCase() === 'v') term.focus();
+    return;
+  }
+  // Text selected outside the terminal is the browser's to copy.
+  if (e.ctrlKey && e.key.toLowerCase() === 'c' && !window.getSelection()?.isCollapsed) return;
+  term.focus();
+  terminalKey(e);
 });
+$('stage').addEventListener('click', e => { if (e.target === $('stage')) term.focus(); });
 
 // ---- layout: draw at Rex's size and shrink to fit; Rex's size changes only when asked ----
 // Like Ovis: on a touch screen the text keeps the size chosen with +/- and Rex's terminal is resized to
@@ -574,6 +626,8 @@ function layout() {
   $('term').style.transform = scale < 1 ? `scale(${scale})` : '';
 }
 new ResizeObserver(() => { renderSplit(); layout(); }).observe($('stage'));
+// Alert toasts keep clear of the key bar, whose keys they would otherwise cover (app.css).
+new ResizeObserver(() => document.documentElement.style.setProperty('--keys-height', $('keys').offsetHeight + 'px')).observe($('keys'));
 
 // The visible height changes when a soft keyboard opens: follow it so the cursor stays in view.
 // Not while a key bar or joystick gesture is in progress: the reflow moves the pressed control
@@ -976,6 +1030,7 @@ function renderStatus() {
     const lostWrite = state.uiWritable && !canManage();
     state.uiWritable = canManage(); state.uiAvailable = available();
     if (lostWrite) {
+      dropGestures();
       closePop();
       for (const id of ['dlg', 'mldlg', 'pastedlg']) if ($(id).open) $(id).close();
       forgetPaste(); state.pendingSize = null; state.pendingNew = null;
@@ -1044,7 +1099,7 @@ function connect() {
   // Token mode: nothing is sent (see `send`) and nothing received is used until the first message
   // passed keys.js `looksLikeRweb`.
   state.linkChecked = !state.tokenMode;
-  const restore = () => { if (state.current) { startRestore(); send({t: 'open', session: state.current.session, block: state.current.block}); } };
+  const restore = () => { if (state.wantObserve) send({t: 'observe', on: true}); if (state.current) { startRestore(); send({t: 'open', session: state.current.session, block: state.current.block}); } };
   link.lastRx = performance.now(); link.healthy = false; renderStatus();
   ws.onopen = () => {
     if (!mine()) return;
@@ -1116,8 +1171,9 @@ function handleMessage(m) {
       setDebug(K.debugOn(dbgAsked, m));
       state.canDownload = !!m.download; state.canUpload = !!m.upload;
       state.manageHosts = m.manage_hosts === true;
-      if (m.observe && !state.observe) stopUploadsForObserve();
-      state.observe = m.observe; state.locked = m.locked; state.rexUp = m.rex_up;
+      const observe = m.observe || state.wantObserve;
+      if (observe && !state.observe) stopUploadsForObserve();
+      state.observe = observe; state.locked = m.locked; state.rexUp = m.rex_up;
       state.update = K.updateVersion(m); state.version = K.pageVersion(m);
       renderUpdate(); updateControls(); renderStatus(); renderSplit();
       break;
@@ -1188,9 +1244,9 @@ function handleMessage(m) {
         term.resize(m.cols, m.rows);
       }
       renderSplit(); layout(); updateControls(); renderStatus();
-      // An open reply can arrive after the user starts searching or opens a dialog.
-      const editing = document.activeElement?.closest('input, textarea, select, [contenteditable="true"], dialog');
-      if (focusOnOpen() && !fromAlert && (!editing || $('term').contains(editing))) term.focus();
+      // Once per open: the bridge also says `opened` with every redraw and resize.
+      if (state.focusOpened && !fromAlert) focusTerm();
+      state.focusOpened = false;
       pumpUploads();
       break;
     case 'peek': if (typeof m.session === 'string' && typeof m.block === 'string') showPeek(m); break;
@@ -1330,6 +1386,13 @@ function retryOpen(r) {
   if (!state.ws || state.ws.readyState !== 1) return;     // the next connection opens it again
   send({t: 'open', session: state.current.session, block: state.current.block});
 }
+// Someone typing in a field, answering a dialog or using a menu keeps the focus: a terminal that opens by
+// itself (its neighbour closed, Rex's focus moved, a redraw) must not collect the rest of what they type.
+function focusBusy() {
+  const a = document.activeElement;
+  return !!popFor || !!a?.closest('input, textarea, select, [contenteditable="true"], dialog') && !$('term').contains(a);
+}
+function focusTerm() { if (focusOnOpen() && !focusBusy()) term.focus(); }
 // Rex is back: a waiting retry goes now.
 function retryOpenNow() { const r = state.restore; if (r && r.timer) { clearTimeout(r.timer); r.timer = 0; retryOpen(r); } }
 function sameTerm(a, b) { return K.sameTerm(a, b); }
@@ -1353,6 +1416,7 @@ function showHostUnavailable(name, changed) {
   notice(name ? (changed ? 'Endpoint changed for ' + name : name + ' was removed') : message);
 }
 function clearView(text) {
+  dropGestures();
   state.info = null; renderInfo(); forgetPaste(); stopRestore(); copyPendingView = null;
   state.pendingNew = null; state.current = null; state.opened = false; state.openedFromAlert = false; state.exited = null; state.viewGen++;
   if (split.pendingSwitch) { clearTimeout(split.pendingSwitch.timer); split.pendingSwitch = null; }
@@ -1427,6 +1491,7 @@ function pollInfo() {
   infoTimer = setTimeout(pollInfo, 4000);
 }
 function renderCrumb() {
+  if (pressed) { pressDirty = true; return; }
   renderHost();
   const info = currentInfo();
   // Title = the workspace host; the session name goes in the subtitle. Panes and windows stay
@@ -1447,7 +1512,7 @@ function renderCrumb() {
       t.dataset.block = b.id;
       const hint = t.title || (!state.observe && 'Drag along the tabs to reorder, or onto a terminal edge to split');
       t.title = hint ? b.label + '\n' + hint : b.label;
-      t.onclick = () => { if (suppressTabClick) return; openBlock(info.s.id, b.id); };
+      paneGesture(t, () => { if (suppressTabClick) return; openBlock(info.s.id, b.id); });
       return t;
     }
     for (const {w, blocks} of sessionEntries(info.s)) {
@@ -1672,7 +1737,21 @@ function paneGesture(button, open) {
     typing = false;
   };
 }
+// A click needs its button to still be there on release: an update from Rex that lands during a press on
+// the list or the tabs is drawn right after it. A press that never ends holds nothing back for long.
+let pressTimer = 0, pressed = false, pressDirty = false;
+function endPress() {
+  clearTimeout(pressTimer); pressed = false;
+  if (pressDirty) { pressDirty = false; renderAll(); }
+}
+document.addEventListener('pointerdown', e => {
+  if (!e.target.closest?.('#tree, #tabs, #attention-list')) return;
+  pressed = true; clearTimeout(pressTimer); pressTimer = setTimeout(endPress, 1000);
+}, true);
+for (const type of ['pointerup', 'pointercancel']) window.addEventListener(type, () => { if (pressed) { clearTimeout(pressTimer); pressTimer = setTimeout(endPress, 0); } }, true);
+document.addEventListener('click', () => { if (pressed) { pressed = false; clearTimeout(pressTimer); pressTimer = setTimeout(endPress, 0); } }, true);
 function renderTree() {
+  if (pressed) { pressDirty = true; return; }
   const edit = $('list-edit'), tree = $('tree');
   const active = tree.contains(document.activeElement) ? document.activeElement.dataset : null;
   edit.hidden = desktopRowActions() || state.attentionOnly;
@@ -2414,6 +2493,7 @@ function openBlock(session, block, restoring, fromAlert) {
   if (host) state.browseHost = host;
   lastFit = '';
   if (restoring) startRestore(); else stopRestore();
+  settleComposition(); dropGestures();     // a held key or a half-typed word is for the terminal being left
   const prevCurrent = state.current;
   const sameSplit = split.live && prevCurrent && prevCurrent.session === session && prevCurrent.block !== block && split.views.has(block);
   state.pendingNew = null;
@@ -2448,7 +2528,8 @@ function openBlock(session, block, restoring, fromAlert) {
   closePop(false);
   if (!isPhone()) {
     closeListIfNarrow();
-    if (focusOnOpen() && !restoring && !fromAlert) term.focus();
+    state.focusOpened = !fromAlert;
+    if (!restoring && !fromAlert) focusTerm();
   }
   renderAll(); renderStatus();
 }
@@ -2476,7 +2557,7 @@ function splitWindow() { const info = currentInfo(); return info ? {info, w: K.w
 function splitEnlarge(bid) {
   split.enlarged = bid;
   if (bid && state.current && bid !== state.current.block) pickPane(state.current.session, bid);
-  renderSplit(); layout();
+  renderSplit(); layout(); focusTerm();
 }
 function splitMove(dir) {
   const sw = splitWindow(); if (!sw || !sw.w) return;
@@ -2510,6 +2591,20 @@ function renderSplit() {
       if (z && !split.zoomSeen.has(winKey)) { split.zoomSeen.add(winKey); split.enlarged = z; if (z !== sw.info.b.id && w.panes.some(p => p.b === z && p.t !== false)) { pickPane(sw.info.s.id, z); return; } }
     }
     if (split.enlarged && !w.panes.some(p => p.b === split.enlarged)) split.enlarged = null;
+    // The open pane is minimized in Rex. If it was on screen until now, go to one that still is: keys must
+    // not reach a pane nobody can see. If the person chose it, show it by itself.
+    const cur = sw.info.b.id, min = w.panes.some(p => p.b === cur && p.m);
+    if (split.enlargedMin && (!min || split.enlargedMin !== cur)) {
+      if (split.enlarged === split.enlargedMin) split.enlarged = null;
+      split.enlargedMin = null;
+    }
+    if (min && !split.enlargedMin) {
+      const next = split.shown === cur && w.panes.find(p => p.t !== false && !p.m);
+      split.shown = null;
+      if (next) { pickPane(sw.info.s.id, next.b); return; }
+      split.enlarged = split.enlargedMin = cur;
+    }
+    if (!min) split.shown = cur;
     const d = K.splitDecision({w, setting: layoutSetting(), view: views.now.view, kindOk: termKind === 'wterm', W: stage.clientWidth, H: stage.clientHeight, sizes: paneSizes(sw.info.s)});
     split.why = d.why;
     live = d.live && !split.enlarged && ready();
@@ -2559,7 +2654,7 @@ function renderSplit() {
       dockb.hidden = !p.f || !canManage() || tiled.length === 0;
       dockb.onclick = e => { e.stopPropagation(); dockPane(sw.info.s, w, p.b); };
       hdr.querySelector('.pbig').onclick = e => { e.stopPropagation(); splitEnlarge(p.b); };
-      hdr.onclick = () => { if (suppressHdrClick) return; if (p.t !== false) pickPane(sid, p.b); };
+      if (p.t !== false) paneGesture(hdr, () => { if (suppressHdrClick) return; pickPane(sid, p.b); focusTerm(); });
       hdr.ondblclick = () => { if (p.t !== false) splitEnlarge(p.b); };
       hdr.classList.toggle('focused', p.b === cur);
       hdr.classList.toggle('floating', !!p.f);
@@ -3341,7 +3436,7 @@ function renderUpdate() {
 }
 $('more').onclick = () => openPop($('more'), buildTools);
 $('list-settings').onclick = () => showSettings($('list-settings'));
-$('list-eye').onclick = () => { if (!state.locked) send({t: 'observe', on: !state.observe}); };
+$('list-eye').onclick = toggleObserve;
 $('attention-toggle').onclick = () => { state.attentionOnly = !state.attentionOnly; renderTree(); };
 $('list-search').oninput = () => renderTree();
 $('find-terminal').onclick = () => {
@@ -3631,7 +3726,7 @@ function buildSettings(root) {
     {slow: 'Slow (default)', normal: 'Normal', fast: 'Fast'}, state.wheelSpeed, value => {
     state.wheelSpeed = value; LS.set('wheelSpeed', value);
   });
-  button(terminal, 'View only', () => send({t: 'observe', on: !state.observe}), 'pop-ro');
+  button(terminal, 'View only', toggleObserve, 'pop-ro');
   if (termKind === 'wterm') toggle(terminal, 'Fit Rex to this screen', autoFitOn, () => {
     LS.set('autofit', !autoFitOn()); lastFit = ''; layout();
   });
@@ -4302,6 +4397,7 @@ function markHeldChordsUsed() {
 function fireKeyPress(p) {
   const k = p.k;
   if (!canType()) { notice(whyNot()); return false; }
+  settleComposition();
   const held = Object.fromEntries(Object.entries(state.heldMods).map(([mod, count]) => [mod, count > 0]));
   const merged = K.mergeKeyMods(k.mods, state.latched, held);
   p.chord = K.syntheticKey(k.key, merged.mods);
@@ -4427,6 +4523,7 @@ window.addEventListener('blur', () => {
   clipboardKeys.clear();
   dropGestures();
 });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'visible') dropGestures(); });
 
 // ---- diagnostics: open with ?dbg=1 and start the bridge with --debug-input ----
 // Nothing is sent unless the bridge's `mode` message allows it (`debug: true`).
